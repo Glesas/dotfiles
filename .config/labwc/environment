@@ -1,0 +1,13 @@
+GTK_THEME=Graphite-Dark
+QT_QPA_PLATFORMTHEME=gtk2
+QT_QPA_PLATFORM=wayland
+MOZ_ENABLE_WAYLAND=1
+ELECTRON_OZONE_PLATFORM_HINT=auto
+SDL_VIDEODRIVER=wayland
+XDG_CURRENT_DESKTOP=labwc
+XCURSOR_THEME=GoogleDot-White
+XCURSOR_SIZE=26
+XKB_DEFAULT_MODEL=pc105
+XKB_DEFAULT_LAYOUT=ua,us,ru
+XKB_DEFAULT_OPTIONS=grp:toggle
+PATH=/home/glesas/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin

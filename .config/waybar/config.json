@@ -1,0 +1,108 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 30,
+  "spacing": 4,
+  "modules-left": [
+    "custom/panda",
+    "ext/workspaces",
+    "custom/tailscale",
+    "cpu",
+    "memory",
+    "temperature"
+  ],
+  "modules-center": ["custom/media", "clock"],
+  "modules-right": [
+    "tray",
+    "custom/clipboard",
+    "battery"
+  ],
+
+  "custom/panda": {
+    "format": "🐼",
+    "tooltip": "Funky Panda 2021"
+  },
+
+  "ext/workspaces": {
+    "format": "{name}",
+    "on-click": "activate",
+    "sort-by-name": true,
+    "all-outputs": true,
+    "ignore-hidden": false
+  },
+
+  "custom/tailscale": {
+    "exec": "/home/glesas/.local/bin/waybar-tailscale",
+    "interval": 10,
+    "return-type": "json",
+    "tooltip": true,
+    "on-click": "/home/glesas/.local/bin/tailscale-menu"
+  },
+
+  "custom/media": {
+    "exec": "/home/glesas/.local/bin/waybar-media",
+    "exec-if": "playerctl status",
+    "return-type": "json",
+    "interval": 3,
+    "tooltip": true,
+    "on-click": "playerctl play-pause",
+    "on-click-right": "playerctl next",
+    "on-click-middle": "playerctl previous"
+  },
+
+  "tray": {
+    "icon-size": 16,
+    "spacing": 4
+  },
+
+  "cpu": {
+    "interval": 5,
+    "format": "CPU {usage}%",
+    "on-click": "ghostty -e btop"
+  },
+
+  "memory": {
+    "interval": 5,
+    "format": "MEM {}%",
+    "on-click": "ghostty -e btop"
+  },
+
+  "temperature": {
+    "interval": 5,
+    "critical-threshold": 85,
+    "format": "🌡 {temperatureC}°C"
+  },
+
+  "battery": {
+    "interval": 10,
+    "states": {
+      "warning": 30,
+      "critical": 15
+    },
+    "format": "🔋 {capacity}%",
+    "format-charging": "🔋 {capacity}% +",
+    "tooltip-format": "{timeTo}\nCapacity: {capacity}%\nClick: quick settings",
+    "on-click": "/home/glesas/.local/bin/quick-menu"
+  },
+
+  "clock": {
+    "interval": 1,
+    "format": "{:%d %b %H:%M:%S}",
+    "on-click": "sh -c 'makoctl history | fuzzel --dmenu --prompt=Notifications:'",
+    "on-click-middle": "gnome-calendar",
+    "tooltip-format": "<tt><big>{:%Y-%m-%d}</big>\n{calendar}</tt>\nLeft-click: notification history\nMiddle-click: calendar",
+    "calendar": {
+      "mode": "month",
+      "mode-mon-col": 3,
+      "on-scroll": 1
+    }
+  },
+
+  "custom/clipboard": {
+    "exec": "/home/glesas/.local/bin/clipboard-topbar",
+    "interval": 5,
+    "return-type": "json",
+    "tooltip": true,
+    "on-click": "setsid /home/glesas/.local/bin/clipboard-widget >/dev/null 2>&1 &"
+  }
+}

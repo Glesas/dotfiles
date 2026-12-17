@@ -1,0 +1,51 @@
+#!/bin/sh
+# labwc autostart — runs once per session (see plan section 10.3)
+# Steam is intentionally NOT autostarted (battery/RAM); launch manually.
+
+swaybg -i ~/.config/background -m fill &
+# NB: explicit -c/-s — /etc/xdg/waybar/config.jsonc (Void's shipped sway-oriented
+# example) otherwise shadows ~/.config/waybar/config.json in Waybar's search.
+waybar -c ~/.config/waybar/config.jsonc -s ~/.config/waybar/style.css &
+mako &
+
+# Idle -> dim -> lock -> suspend (GNOME gsd-power equivalent, plan 9.1)
+# swayidle 1.9: lock-before-suspend is "before-sleep" (after the timeouts),
+# and "lock" responds to logind/elogind lock-session requests.
+swayidle -w \
+  timeout 150 'brightnessctl -s set 30%' resume 'brightnessctl -r' \
+  timeout 300 'swaylock -f' \
+  timeout 900 'sh -c "[ \"$(cat /sys/class/power_supply/AC/online 2>/dev/null)\" = 0 ] && loginctl suspend"' \
+  timeout 1500 'loginctl suspend' \
+  before-sleep 'swaylock -f' \
+  lock 'swaylock -f' &
+
+# Idle inhibitor (GNOME playback-inhibition equivalent): while media
+# is playing (MPRIS) or the screen content keeps changing (topbar
+# excluded), tap F13 every 20s so swayidle never dims/locks mid-video.
+~/.local/bin/idle-watch &
+
+# Touchpad gestures (3/4-finger swipe -> workspaces; see
+# ~/.config/libinput-gestures.conf). The Python daemon (2.x) has no
+# "start" subcommand — plain invocation is the daemon.
+command -v libinput-gestures >/dev/null 2>&1 && libinput-gestures &
+
+# Audio: PipeWire/WirePlumber stack (user script, unchanged from GNOME era)
+~/.local/bin/start-audio &
+
+# Clipboard: session recorder (persistent 5MB cache in ~/.cache;
+# pins persist separately via clipboard-widget) — replaces CopyQ/cliphist.
+clipdir="${XDG_CACHE_HOME:-$HOME/.cache}/clipboard-widget"
+mkdir -p "$clipdir/images"
+wl-paste --type text/plain --watch ~/.local/bin/clipboard-add text >/dev/null 2>&1 &
+wl-paste --type image/png --watch ~/.local/bin/clipboard-add png >/dev/null 2>&1 &
+wl-paste --type image/gif --watch ~/.local/bin/clipboard-add gif >/dev/null 2>&1 &
+
+# Night light 22:00-07:00 @ 2700K (GNOME gsd-color equivalent)
+wlsunset -t 2700 -T 6500 -S 07:00 -s 22:00 &
+
+# Tray applets formerly via XDG autostart
+blueman-applet &
+nm-applet &
+
+# GPU Screen Recorder tray/UI (was ~/.config/autostart/gpu-screen-recorder.desktop)
+gsr-ui launch-hide-announce &

@@ -1,0 +1,405 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <!-- Generated from ~/Projects/labwc/gnome-to-labwc-t480s.md sections 3/6.
+       Apply changes with: labwc reconfigure (SIGHUP) -->
+
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+  </core>
+
+  <placement>
+    <policy>cascade</policy>
+  </placement>
+
+  <focus>
+    <followMouse>no</followMouse>
+    <raiseOnFocus>no</raiseOnFocus>
+  </focus>
+
+  <windowSwitcher preview="yes" outlines="yes">
+    <osd show="yes" style="classic" output="all" />
+  </windowSwitcher>
+
+  <snapping>
+    <range inner="10" outer="10" />
+    <cornerRange>50</cornerRange>
+    <overlay><enabled>yes</enabled></overlay>
+    <topMaximize>yes</topMaximize>
+  </snapping>
+
+  <desktops number="3">
+    <names>
+      <name>1</name>
+      <name>2</name>
+      <name>3</name>
+    </names>
+    <popupTime>0</popupTime>
+  </desktops>
+
+  <theme>
+    <name>FunkyPanda</name>
+    <cornerRadius>8</cornerRadius>
+    <titlebar>
+      <layout>close:icon,menu</layout>
+      <showTitle>yes</showTitle>
+    </titlebar>
+    <font>
+      <name>Sans</name>
+      <size>11</size>
+      <weight>bold</weight>
+    </font>
+  </theme>
+
+  <resize>
+    <drawContents>yes</drawContents>
+    <popupShow>Nonpixel</popupShow>
+  </resize>
+
+  <keyboard>
+    <repeatRate>30</repeatRate>
+    <repeatDelay>500</repeatDelay>
+
+    <!-- Window switching (GNOME: Alt+Tab current-WS only) -->
+    <keybind key="A-Tab">
+      <action name="NextWindow" workspace="current" />
+    </keybind>
+    <keybind key="A-S-Tab">
+      <action name="PreviousWindow" workspace="current" />
+    </keybind>
+    <!-- Same-app groups (GNOME: Alt+grave / Super+grave) -->
+    <keybind key="A-grave">
+      <action name="NextWindow" workspace="current" identifier="current" />
+    </keybind>
+    <keybind key="W-grave">
+      <action name="NextWindow" workspace="current" identifier="current" />
+    </keybind>
+    <!-- Cycle all windows (GNOME: Alt+Esc) -->
+    <keybind key="A-Escape">
+      <action name="NextWindow" workspace="all" />
+    </keybind>
+
+    <!-- Window ops -->
+    <keybind key="A-F4"><action name="Close" /></keybind>
+    <keybind key="A-F10"><action name="ToggleMaximize" /></keybind>
+    <keybind key="W-Up"><action name="Maximize" /></keybind>
+    <keybind key="W-Down"><action name="UnMaximize" /></keybind>
+    <keybind key="A-F5"><action name="UnMaximize" /></keybind>
+    <keybind key="W-h"><action name="Iconify" /></keybind>
+    <keybind key="A-Return"><action name="ToggleFullscreen" /></keybind>
+    <keybind key="A-F7"><action name="Move" /></keybind>
+    <keybind key="A-F8"><action name="Resize" /></keybind>
+    <keybind key="W-d"><action name="ToggleShowDesktop" /></keybind>
+    <keybind key="A-Space">
+      <action name="ShowMenu" menu="client-menu" />
+    </keybind>
+
+    <!-- Tiling halves (GNOME mutter: Super+Left/Right) -->
+    <keybind key="W-Left">
+      <action name="ToggleSnapToEdge" direction="left" />
+    </keybind>
+    <keybind key="W-Right">
+      <action name="ToggleSnapToEdge" direction="right" />
+    </keybind>
+
+    <!-- Workspaces: switch (wrap-around on, as GNOME JustPerfection) -->
+    <keybind key="W-Page_Down">
+      <action name="GoToDesktop" to="right" wrap="yes" />
+    </keybind>
+    <keybind key="W-Page_Up">
+      <action name="GoToDesktop" to="left" wrap="yes" />
+    </keybind>
+    <keybind key="C-A-Left"><action name="GoToDesktop" to="left" wrap="yes" /></keybind>
+    <keybind key="C-A-Right"><action name="GoToDesktop" to="right" wrap="yes" /></keybind>
+    <keybind key="C-A-Up"><action name="GoToDesktop" to="left" wrap="yes" /></keybind>
+    <keybind key="C-A-Down"><action name="GoToDesktop" to="right" wrap="yes" /></keybind>
+    <keybind key="W-Home"><action name="GoToDesktop" to="1" /></keybind>
+    <keybind key="W-End"><action name="GoToDesktop" to="last" /></keybind>
+
+    <!-- Workspaces: move window, do not follow -->
+    <keybind key="W-S-Page_Down">
+      <action name="SendToDesktop" to="right" follow="no" wrap="yes" />
+    </keybind>
+    <keybind key="W-S-Page_Up">
+      <action name="SendToDesktop" to="left" follow="no" wrap="yes" />
+    </keybind>
+    <keybind key="C-S-A-Left">
+      <action name="SendToDesktop" to="left" follow="no" wrap="yes" />
+    </keybind>
+    <keybind key="C-S-A-Right">
+      <action name="SendToDesktop" to="right" follow="no" wrap="yes" />
+    </keybind>
+    <keybind key="W-S-Home">
+      <action name="SendToDesktop" to="1" follow="no" />
+    </keybind>
+    <keybind key="W-S-End">
+      <action name="SendToDesktop" to="last" follow="no" />
+    </keybind>
+
+    <!-- Move window to another output (GNOME: Super+Shift+arrows) -->
+    <keybind key="W-S-Up">
+      <action name="MoveToOutput" direction="up" />
+    </keybind>
+    <keybind key="W-S-Down">
+      <action name="MoveToOutput" direction="down" />
+    </keybind>
+    <keybind key="W-S-Left">
+      <action name="MoveToOutput" direction="left" />
+    </keybind>
+    <keybind key="W-S-Right">
+      <action name="MoveToOutput" direction="right" />
+    </keybind>
+
+    <!-- Launcher / overview / shell replacements -->
+    <keybind key="W-a">
+      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+    </keybind>
+    <keybind key="A-F2">
+      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+    </keybind>
+    <keybind key="Super_L" onRelease="yes">
+      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+    </keybind>
+    <keybind key="W-v">
+      <action name="Execute" command="makoctl history" />
+    </keybind>
+    <keybind key="W-m">
+      <action name="Execute" command="makoctl history" />
+    </keybind>
+    <keybind key="W-n">
+      <action name="Execute" command="makoctl activate" />
+    </keybind>
+    <keybind key="W-i">
+      <action name="Execute" command="gnome-control-center" />
+    </keybind>
+    <keybind key="W-e">
+      <action name="Execute" command="nautilus" />
+    </keybind>
+    <keybind key="C-S-a">
+      <action name="Execute" command="ghostty" />
+    </keybind>
+    <keybind key="W-S-v">
+      <action name="Execute" command="/home/glesas/.local/bin/clipboard-widget" />
+    </keybind>
+
+    <!-- Lock / logout / power -->
+    <keybind key="W-l">
+      <action name="Execute" command="swaylock -f" />
+    </keybind>
+    <keybind key="C-A-Delete">
+      <action name="Execute" command="/home/glesas/.local/bin/power-menu" />
+    </keybind>
+
+    <!-- Screenshots (GNOME: Print / Shift+Print / Alt+Print) -->
+    <keybind key="Print">
+      <action name="Execute" command="/home/glesas/.local/bin/screenshot tool" />
+    </keybind>
+    <keybind key="S-Print">
+      <action name="Execute" command="/home/glesas/.local/bin/screenshot area-fresh" />
+    </keybind>
+    <keybind key="A-S-Print">
+      <action name="Execute" command="/home/glesas/.local/bin/screenshot area-fresh 2" />
+    </keybind>
+    <keybind key="A-Print">
+      <action name="Execute" command="/home/glesas/.local/bin/screenshot window" />
+    </keybind>
+    <keybind key="C-Print">
+      <action name="Execute" command="/home/glesas/.local/bin/record-gif" />
+    </keybind>
+    <!-- Screen recording UI (GNOME: Ctrl+Shift+Alt+R) -->
+    <keybind key="C-S-A-r">
+      <action name="Execute" command="gsr-ui" />
+    </keybind>
+
+    <!-- Magnifier (GNOME: Alt+Super+8 / = / -) -->
+    <keybind key="A-W-8"><action name="ToggleMagnify" /></keybind>
+    <keybind key="A-W-equal"><action name="ZoomIn" /></keybind>
+    <keybind key="A-W-minus"><action name="ZoomOut" /></keybind>
+
+    <!-- Media keys (GNOME volume step was 6%, >100% allowed) -->
+    <keybind key="XF86AudioRaiseVolume">
+      <action name="Execute" command="wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 6%+" />
+    </keybind>
+    <keybind key="XF86AudioLowerVolume">
+      <action name="Execute" command="wpctl set-volume @DEFAULT_AUDIO_SINK@ 6%-" />
+    </keybind>
+    <keybind key="XF86AudioMute">
+      <action name="Execute" command="wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" />
+    </keybind>
+    <keybind key="XF86AudioMicMute">
+      <action name="Execute" command="wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle" />
+    </keybind>
+    <keybind key="S-XF86AudioRaiseVolume">
+      <action name="Execute" command="wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 1%+" />
+    </keybind>
+    <keybind key="S-XF86AudioLowerVolume">
+      <action name="Execute" command="wpctl set-volume @DEFAULT_AUDIO_SINK@ 1%-" />
+    </keybind>
+    <keybind key="XF86AudioPlay">
+      <action name="Execute" command="playerctl play-pause" />
+    </keybind>
+    <keybind key="XF86AudioPause">
+      <action name="Execute" command="playerctl play-pause" />
+    </keybind>
+    <keybind key="XF86AudioNext">
+      <action name="Execute" command="playerctl next" />
+    </keybind>
+    <keybind key="XF86AudioPrev">
+      <action name="Execute" command="playerctl previous" />
+    </keybind>
+    <keybind key="XF86AudioStop">
+      <action name="Execute" command="playerctl stop" />
+    </keybind>
+
+    <!-- Brightness: screen + keyboard backlight -->
+    <keybind key="XF86MonBrightnessUp">
+      <action name="Execute" command="brightnessctl set 5%+" />
+    </keybind>
+    <keybind key="XF86MonBrightnessDown">
+      <action name="Execute" command="brightnessctl set 5%-" />
+    </keybind>
+    <keybind key="XF86KbdBrightnessUp">
+      <action name="Execute" command="brightnessctl -d tpacpi::kbd_backlight set +1" />
+    </keybind>
+    <keybind key="XF86KbdBrightnessDown">
+      <action name="Execute" command="brightnessctl -d tpacpi::kbd_backlight set 1-" />
+    </keybind>
+    <keybind key="XF86KbdLightOnOff">
+      <action name="Execute">
+        <command>sh -c 'b=$(brightnessctl -d tpacpi::kbd_backlight get); if [ "$b" = 0 ]; then brightnessctl -d tpacpi::kbd_backlight set 100%; else brightnessctl -d tpacpi::kbd_backlight set 0; fi'</command>
+      </action>
+    </keybind>
+
+    <!-- Radios / power / hardware keys -->
+    <keybind key="XF86WLAN">
+      <action name="Execute" command="nmcli radio wifi toggle" />
+    </keybind>
+    <keybind key="XF86RFKill">
+      <action name="Execute" command="nmcli radio wifi toggle" />
+    </keybind>
+    <keybind key="XF86Bluetooth">
+      <action name="Execute" command="rfkill toggle bluetooth" />
+    </keybind>
+    <keybind key="XF86Sleep">
+      <action name="Execute" command="loginctl suspend" />
+    </keybind>
+    <keybind key="XF86PowerOff">
+      <action name="Execute" command="/home/glesas/.local/bin/power-menu" />
+    </keybind>
+    <keybind key="XF86Battery">
+      <action name="Execute">
+        <command>sh -c 'upower -i /org/freedesktop/UPower/devices/battery_BAT0 | grep -E "state:|percentage:|time to" | tr "\n" " " | xargs notify-send Battery'</command>
+      </action>
+    </keybind>
+    <keybind key="XF86Explorer">
+      <action name="Execute" command="nautilus" />
+    </keybind>
+    <keybind key="XF86Search">
+      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+    </keybind>
+    <keybind key="XF86WWW">
+      <action name="Execute" command="zen" />
+    </keybind>
+    <keybind key="XF86Mail">
+      <action name="Execute" command="evolution" />
+    </keybind>
+    <keybind key="XF86Calculator">
+      <action name="Execute" command="gnome-calculator" />
+    </keybind>
+    <keybind key="W-p">
+      <action name="Execute" command="/home/glesas/.local/bin/display-cycle" />
+    </keybind>
+    <keybind key="XF86Display">
+      <action name="Execute" command="/home/glesas/.local/bin/display-cycle" />
+    </keybind>
+  </keyboard>
+
+  <mouse>
+    <!-- Default binds define Close/Iconify/Maximize button clicks and
+         border-drag Move/Resize. Without this they do nothing. -->
+    <default />
+    <doubleClickTime>400</doubleClickTime>
+    <context name="TitleBar">
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize" />
+      </mousebind>
+      <mousebind button="Middle" action="Click">
+        <action name="Iconify" />
+      </mousebind>
+      <mousebind button="Right" action="Click">
+        <action name="ShowMenu" menu="client-menu" />
+      </mousebind>
+    </context>
+    <context name="Frame">
+      <mousebind button="W-Left" action="Drag">
+        <action name="Move" />
+      </mousebind>
+      <mousebind button="W-Right" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="Desktop">
+      <mousebind direction="Up" action="Scroll">
+        <action name="GoToDesktop" to="left" wrap="yes" />
+      </mousebind>
+      <mousebind direction="Down" action="Scroll">
+        <action name="GoToDesktop" to="right" wrap="yes" />
+      </mousebind>
+      <mousebind button="Right" action="Press">
+        <action name="ShowMenu" menu="root-menu" />
+      </mousebind>
+    </context>
+  </mouse>
+
+  <libinput>
+    <device category="touchpad">
+      <naturalScroll>yes</naturalScroll>
+      <accelProfile>flat</accelProfile>
+      <pointerSpeed>0.0</pointerSpeed>
+      <tap>yes</tap>
+      <tapAndDrag>yes</tapAndDrag>
+      <dragLock>no</dragLock>
+      <clickMethod>clickfinger</clickMethod>
+      <scrollMethod>twofinger</scrollMethod>
+      <disableWhileTyping>no</disableWhileTyping>
+      <middleEmulation>no</middleEmulation>
+    </device>
+    <device category="Elan TrackPoint">
+      <naturalScroll>no</naturalScroll>
+      <accelProfile>flat</accelProfile>
+      <pointerSpeed>0.0</pointerSpeed>
+      <scrollMethod>onbutton</scrollMethod>
+      <scrollButton>274</scrollButton>
+    </device>
+    <device category="non-touch">
+      <naturalScroll>yes</naturalScroll>
+      <accelProfile>flat</accelProfile>
+      <pointerSpeed>0.33</pointerSpeed>
+    </device>
+  </libinput>
+
+  <windowRules>
+    <!-- Auto Move Windows replacement (GNOME: zen=ws1, steam/TF2=ws2, Moonlight=ws3) -->
+    <windowRule identifier="*zen*">
+      <action name="SendToDesktop" to="1" follow="no" />
+    </windowRule>
+    <windowRule identifier="*steam*">
+      <action name="SendToDesktop" to="2" follow="no" />
+    </windowRule>
+    <windowRule identifier="*tf_linux64*">
+      <action name="SendToDesktop" to="2" follow="no" />
+    </windowRule>
+    <windowRule identifier="*moonlight*">
+      <action name="SendToDesktop" to="3" follow="no" />
+    </windowRule>
+    <!-- PiP on top replacement (browser PiP windows) -->
+    <windowRule title="*Picture-in-Picture*">
+      <action name="ToggleAlwaysOnTop" />
+    </windowRule>
+  </windowRules>
+
+  <menu>
+    <ignoreButtonReleasePeriod>250</ignoreButtonReleasePeriod>
+    <showIcons>yes</showIcons>
+  </menu>
+</labwc_config>

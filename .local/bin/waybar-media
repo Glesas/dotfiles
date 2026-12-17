@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Waybar custom media module: 🦊/🎧 icon + title (max 30 chars) — artist.
+Paused state is NOT shown in the label (tooltip + dimmed class only).
+"""
+import json
+import subprocess
+
+
+def ctl(*args):
+    try:
+        r = subprocess.run(["playerctl", *args], capture_output=True,
+                           text=True, timeout=2)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def main():
+    status = ctl("status")
+    if not status:
+        print(json.dumps({"text": "", "tooltip": ""}))
+        return
+
+    title = ctl("metadata", "title") or "Unknown"
+    artist = ctl("metadata", "artist")
+    player = ctl("player-name") or (ctl("-l").splitlines() or [""])[0]
+    icon = "🦊" if any(s in player.lower() for s in ("firefox", "zen")) else "🎧"
+
+    shown_title = title[:30].rstrip() + "…" if len(title) > 30 else title
+    text = f"{icon} {shown_title}" + (f" — {artist}" if artist else "")
+    tooltip = f"{title}" + (f" — {artist}" if artist else "") + f" ({status})"
+    print(json.dumps({
+        "text": text,
+        "tooltip": tooltip,
+        "class": status.lower(),
+    }))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""screenshot-tool — unified GNOME-screenshot-like overlay.
+
+Fullscreen dimmed layer-shell overlay:
+  - last selected area is shown as a highlighted rectangle (drag to move,
+    drag corners to resize, drag outside for a new selection)
+  - Image / GIF toggle buttons + geometry readout in the bottom bar
+  - Capture button (or Enter) executes, Esc cancels
+Prints one line on stdout: "image <region> <frozen-frame-path>" |
+"gif-start <region>" | "gif-stop". Prints nothing on cancel.
+Region format: "x,y wxh". The frame is frozen at tool-open time (grim);
+static captures crop that still, GIF recording starts live afterwards.
+If a GIF recording is already running, opens in GIF-stop mode.
+"""
+import os
+import re
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gtk, GtkLayerShell, Gdk, GdkPixbuf  # noqa: E402
+
+try:
+    import cairo  # noqa: F401
+except ImportError:
+    cairo = None
+
+HOME = os.path.expanduser("~")
+XDG_CACHE = os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache"))
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+REGION_FILE = os.path.join(XDG_CACHE, "screenshot", "last-region")
+PID_FILE = os.path.join(RUN, "record-gif.pid")
+REC_REGION_FILE = os.path.join(RUN, "record-gif.region")
+
+RED = (205 / 255, 122 / 255, 134 / 255)  # wal color10 #CD7A86
+
+
+def parse_region(text):
+    m = re.match(r"\s*(-?\d+),(-?\d+)\s+(\d+)x(\d+)\s*$", text or "")
+    if not m:
+        return None
+    return [int(v) for v in m.groups()]  # x, y, w, h (buffer coords)
+
+
+class Tool:
+    def __init__(self):
+        self.recording = os.path.exists(PID_FILE)
+        self.mode = "gif" if self.recording else "image"
+        self.result = None
+        self.drag_mode = None
+        self.drag_start = (0, 0)
+        self.rect_start = [0, 0, 0, 0]
+        self.prev_rect = None
+
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor()
+        if monitor is None:
+            monitor = display.get_monitor(0)
+        geo = monitor.get_geometry()
+        self.scale = monitor.get_scale_factor() or 1
+        mon_w, mon_h = geo.width, geo.height
+
+        initial = None
+        if self.recording and os.path.exists(REC_REGION_FILE):
+            initial = parse_region(open(REC_REGION_FILE).read())
+        if initial is None and os.path.exists(REGION_FILE):
+            initial = parse_region(open(REGION_FILE).read())
+        if initial is None:
+            initial = [0, 0, mon_w * self.scale, mon_h * self.scale]
+        # buffer coords -> logical coords for drawing
+        self.rect = [int(v / self.scale) for v in initial]
+        self.mon_w, self.mon_h = mon_w, mon_h
+        # Layer surface starts below Waybar's exclusive zone: drawing coords
+        # are offset from screen coords by (mon_h - window height). Applied
+        # on first draw, when the allocation is known.
+        self.offset_y = 0
+        self._offset_applied = False
+        # Frozen frame: capture the live screen now; the overlay draws from
+        # this still so content behind does not move during selection.
+        self.pixbuf = None
+        self.frame_path = os.path.join(RUN, "screenshot-tool-frame.png")
+        try:
+            subprocess.run(["grim", self.frame_path], check=True,
+                           capture_output=True, timeout=4)
+            self.pixbuf = GdkPixbuf.Pixbuf.new_from_file(self.frame_path)
+        except Exception:
+            self.pixbuf = None
+        self._build_ui()
+        self._update_info()
+
+    # ---------- UI ----------
+    def _build_ui(self):
+        self.win = Gtk.Window()
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+                     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(self.win, edge, True)
+        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
+                     GtkLayerShell.KeyboardMode.ON_DEMAND)
+        GtkLayerShell.set_keyboard_mode(self.win, kb)
+
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+          window { background-color: transparent; }
+          box.bar { background-color: rgba(16,16,16,0.94);
+                    border: 2px solid #A74F5A; border-radius: 12px; padding: 8px; }
+          button { background-color: #1c1c1c; color: #dedede;
+                   border-radius: 8px; padding: 8px 14px; font-size: 13px; }
+          button:hover { background-color: #A74F5A; color: #ffffff; }
+          button:checked { background-color: #A74F5A; color: #ffffff; }
+          button.capture { background-color: #A74F5A; color: #ffffff; font-weight: bold; }
+          label.info { color: #CD7A86; font-size: 12px; }
+        """)
+        self.win.get_style_context().add_provider(
+            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # Overlay layout: drawing area fills the whole surface (selection
+        # reaches the screen bottom); the bar floats above it (valign END +
+        # margin) and consumes no layout space.
+        overlay = Gtk.Overlay()
+        self.win.add(overlay)
+        self.area = Gtk.DrawingArea()
+        self.area.set_size_request(1, 1)
+        self.area.set_hexpand(True)
+        self.area.set_vexpand(True)
+        self.area.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK)
+        self.area.connect("draw", self._draw)
+        self.area.connect("button-press-event", self._on_press)
+        self.area.connect("motion-notify-event", self._on_motion)
+        self.area.connect("button-release-event", self._on_release)
+        # Canvas owns keyboard focus so Space reliably means Capture
+        # (focused toggle buttons would otherwise swallow Space themselves).
+        self.area.set_can_focus(True)
+        overlay.add(self.area)
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar.get_style_context().add_class("bar")
+        bar.set_halign(Gtk.Align.CENTER)
+        bar.set_valign(Gtk.Align.END)
+        bar.set_margin_bottom(40)
+
+        self.img_btn = Gtk.ToggleButton(label="🖼 Image")
+        self.gif_btn = Gtk.ToggleButton(label="🎬 GIF")
+        self.img_btn.connect("toggled", self._on_mode_toggled)
+        self.gif_btn.connect("toggled", self._on_mode_toggled)
+
+        self.info = Gtk.Label(label="")
+        self.info.get_style_context().add_class("info")
+        self.info.set_margin_start(6)
+        self.info.set_margin_end(6)
+
+        self.capture_btn = Gtk.Button(label="📸 Capture")
+        self.capture_btn.get_style_context().add_class("capture")
+        self.capture_btn.connect("clicked", lambda _b: self._choose())
+
+        fullscreen_btn = Gtk.Button(label="⛶ Fullscreen")
+        fullscreen_btn.connect("clicked", lambda _b: self._set_fullscreen())
+
+        for w in (self.img_btn, self.gif_btn, self.capture_btn, fullscreen_btn):
+            w.set_can_focus(False)
+        for w in (self.img_btn, self.gif_btn, self.info,
+                  self.capture_btn, fullscreen_btn):
+            bar.pack_start(w, False, False, 0)
+        overlay.add_overlay(bar)
+
+        self.win.connect("key-press-event", self._on_key)
+        self.win.connect("delete-event", lambda _w, _e: self._cancel())
+        self._set_mode(self.mode)
+
+    def _set_fullscreen(self):
+        alloc = self.area.get_allocation()
+        # Extend past the drawing area's top edge by the Waybar offset so
+        # the capture includes the top panel (frozen frame has those pixels).
+        self.rect = [0, -self.offset_y, alloc.width,
+                     alloc.height + self.offset_y]
+        self.drag_mode = None
+        self.area.queue_draw()
+        self._update_info()
+
+    def _set_mode(self, mode):
+        self.mode = mode
+        if mode == "image":
+            self.img_btn.set_active(True)
+            self.gif_btn.set_active(False)
+            self.capture_btn.set_label("📸 Capture")
+        else:
+            self.gif_btn.set_active(True)
+            self.img_btn.set_active(False)
+            self.capture_btn.set_label("⏹ Stop GIF & save" if self.recording
+                                       else "🎬 Start GIF")
+
+    def _on_mode_toggled(self, btn):
+        if btn.get_active():
+            self._set_mode("image" if btn is self.img_btn else "gif")
+
+    def _buffer_vals(self):
+        x, y, w, h = self.rect
+        return [int(round(x * self.scale)),
+                int(round((y + self.offset_y) * self.scale)),
+                int(round(w * self.scale)),
+                int(round(h * self.scale))]
+
+    def _update_info(self):
+        bx = self._buffer_vals()
+        self.info.set_text(f"{bx[2]}×{bx[3]} @ {bx[0]},{bx[1]}")
+
+    # ---------- drawing ----------
+    def _draw(self, _widget, cr):
+        alloc = self.area.get_allocation()
+        if os.environ.get("SCREENSHOT_TOOL_DEBUG") and not getattr(self, "_dbg", False):
+            self._dbg = True
+            def rct(w):
+                a = w.get_allocation()
+                return f"x{a.x} y{a.y} {a.width}x{a.height}"
+            print(f"DEBUG win[{rct(self.win)}] area[{rct(self.area)}] "
+                  f"bar[{rct(self.capture_btn.get_parent())}]", file=sys.stderr)
+        if not self._offset_applied:
+            self._offset_applied = True
+            win_h = self.win.get_allocation().height
+            self.offset_y = max(0, self.mon_h - win_h)
+            if self.offset_y:
+                self.rect[1] -= self.offset_y
+                self.rect[1] = max(0, min(self.rect[1],
+                                           alloc.height - self.rect[3]))
+                self._update_info()
+        x, y, w, h = self.rect
+        if self.pixbuf is not None:
+            # frozen frame (offset: surface starts below Waybar's zone)
+            Gdk.cairo_set_source_pixbuf(cr, self.pixbuf, 0, -self.offset_y)
+            cr.paint()
+            # dim everything outside the selection
+            cr.set_source_rgba(0, 0, 0, 0.55)
+            cr.rectangle(0, 0, alloc.width, y)
+            cr.fill()
+            cr.rectangle(0, y + h, alloc.width, alloc.height - (y + h))
+            cr.fill()
+            cr.rectangle(0, y, x, h)
+            cr.fill()
+            cr.rectangle(x + w, y, alloc.width - (x + w), h)
+            cr.fill()
+        else:
+            cr.set_source_rgba(0, 0, 0, 0.55)
+            cr.paint()
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_CLEAR)
+            cr.rectangle(x, y, max(w, 1), max(h, 1))
+            cr.fill()
+            cr.restore()
+        # border + corner handles
+        cr.set_source_rgb(*RED)
+        cr.set_line_width(3)
+        cr.rectangle(x, y, w, h)
+        cr.stroke()
+        for cx, cy in ((x, y), (x + w, y), (x, y + h), (x + w, y + h)):
+            cr.rectangle(cx - 5, cy - 5, 10, 10)
+            cr.fill()
+        # dimensions label
+        bx = self._buffer_vals()
+        text = f"{bx[2]}×{bx[3]}"
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(13)
+        ext = cr.text_extents(text)
+        ly = y - 32 if y >= 38 else y + h + 10
+        lx = max(0, min(x, alloc.width - ext.width - 16))
+        cr.set_source_rgba(16 / 255, 16 / 255, 16 / 255, 0.9)
+        cr.rectangle(lx - 6, ly - 3, ext.width + 12, ext.height + 12)
+        cr.fill()
+        cr.set_source_rgb(1, 1, 1)
+        cr.move_to(lx, ly + ext.height)
+        cr.show_text(text)
+        return False
+
+    # ---------- mouse ----------
+    def _hit(self, px, py):
+        x, y, w, h = self.rect
+        tol = 10
+        for name, (cx, cy) in {"nw": (x, y), "ne": (x + w, y),
+                               "sw": (x, y + h), "se": (x + w, y + h)}.items():
+            if abs(px - cx) <= tol and abs(py - cy) <= tol:
+                return name
+        if x <= px <= x + w and y <= py <= y + h:
+            return "move"
+        return "new"
+
+    def _on_press(self, _w, event):
+        if event.button != 1:
+            return False
+        px, py = int(event.x), int(event.y)
+        self.drag_mode = self._hit(px, py)
+        self.drag_start = (px, py)
+        self.rect_start = list(self.rect)
+        self.prev_rect = list(self.rect)
+        if self.drag_mode == "new":
+            self.rect = [px, py, 1, 1]
+            self.area.queue_draw()
+            self._update_info()
+        return True
+
+    def _on_motion(self, _w, event):
+        if self.drag_mode is None or not (event.state & Gdk.ModifierType.BUTTON1_MASK):
+            return False
+        px, py = int(event.x), int(event.y)
+        sx, sy = self.drag_start
+        rx, ry, rw, rh = self.rect_start
+        if self.drag_mode == "move":
+            self.rect = [rx + px - sx, ry + py - sy, rw, rh]
+        elif self.drag_mode == "new":
+            self.rect = [min(sx, px), min(sy, py), abs(px - sx), abs(py - sy)]
+        elif self.drag_mode == "se":
+            self.rect = [rx, ry, max(10, px - rx), max(10, py - ry)]
+        elif self.drag_mode == "nw":
+            nx = min(px, rx + rw - 10)
+            ny = min(py, ry + rh - 10)
+            self.rect = [nx, ny, rx + rw - nx, ry + rh - ny]
+        elif self.drag_mode == "ne":
+            ny = min(py, ry + rh - 10)
+            self.rect = [rx, ny, max(10, px - rx), ry + rh - ny]
+        elif self.drag_mode == "sw":
+            nx = min(px, rx + rw - 10)
+            self.rect = [nx, ry, rx + rw - nx, max(10, py - ry)]
+        # clamp to screen
+        alloc = self.area.get_allocation()
+        self.rect[2] = max(10, min(self.rect[2], alloc.width))
+        self.rect[3] = max(10, min(self.rect[3], alloc.height))
+        self.rect[0] = max(0, min(self.rect[0], alloc.width - self.rect[2]))
+        self.rect[1] = max(0, min(self.rect[1], alloc.height - self.rect[3]))
+        self.area.queue_draw()
+        self._update_info()
+        return True
+
+    def _on_release(self, _w, event):
+        if event.button != 1:
+            return False
+        if self.drag_mode == "new" and (self.rect[2] < 10 or self.rect[3] < 10):
+            self.rect = self.prev_rect
+            self.area.queue_draw()
+            self._update_info()
+        elif self.drag_mode is not None:
+            self._save_region()
+        self.drag_mode = None
+        return True
+
+    # ---------- keyboard / finish ----------
+    def _on_key(self, _w, event):
+        kv = event.keyval
+        if kv == Gdk.KEY_Escape:
+            self._cancel()
+        elif kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            self._choose()
+        elif kv == Gdk.KEY_Tab:
+            self._set_mode("gif" if self.mode == "image" else "image")
+        elif kv in (ord("f"), ord("F")):
+            self._set_fullscreen()
+        elif kv in (ord("g"), ord("G")):
+            self._set_mode("gif")
+        elif kv in (ord("i"), ord("I")):
+            self._set_mode("image")
+        return True
+
+    def _buffer_region(self):
+        bx = self._buffer_vals()
+        return f"{bx[0]},{bx[1]} {bx[2]}x{bx[3]}"
+
+    def _save_region(self):
+        try:
+            os.makedirs(os.path.dirname(REGION_FILE), exist_ok=True)
+            with open(REGION_FILE, "w") as f:
+                f.write(self._buffer_region())
+        except OSError:
+            pass
+
+    def _choose(self):
+        self._save_region()
+        region = self._buffer_region()
+        if self.recording:
+            self.result = "gif-stop"
+        elif self.mode == "gif":
+            self.result = f"gif-start {region}"
+        else:
+            self.result = f"image {region} {self.frame_path}"
+        self.win.destroy()
+        Gtk.main_quit()
+
+    def _cancel(self):
+        self.result = None
+        self.win.destroy()
+        Gtk.main_quit()
+
+    def run(self):
+        self.win.show_all()
+        self.area.grab_focus()
+        Gtk.main()
+        if self.result:
+            print(self.result, flush=True)
+            if not self.result.startswith("image"):
+                try:
+                    os.unlink(self.frame_path)
+                except OSError:
+                    pass
+        else:
+            try:
+                os.unlink(self.frame_path)
+            except OSError:
+                pass
+        return 0 if self.result else 1
+
+
+if __name__ == "__main__":
+    sys.exit(Tool().run())

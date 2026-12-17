@@ -1,0 +1,14 @@
+#!/bin/sh
+# waybar-tailscale — JSON for Waybar custom module (replaces tailscale-gnome ext)
+state=$(tailscale status --json 2>/dev/null | sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | head -n 1)
+ip=$(tailscale ip -4 2>/dev/null | head -n 1)
+account=$(tailscale status --json 2>/dev/null | sed -n 's/.*"UserID": *"\([^"]*\)".*/\1/p' | head -n 1)
+
+case "$state" in
+  Running)
+    printf '{"text":"TS %s","class":"on","tooltip":"Tailscale: %s\\nAccount user: %s"}' "$ip" "$state" "${account:-unknown}"
+    ;;
+  *)
+    printf '{"text":"TS off","class":"off","tooltip":"Tailscale: %s"}' "${state:-not running}"
+    ;;
+esac

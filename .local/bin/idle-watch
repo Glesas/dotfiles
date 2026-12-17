@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""idle-watch — keep swayidle from dimming/locking during playback.
+
+swayidle only knows "time since last input", so a YouTube video
+playing in a window (no keyboard/mouse activity) still dims at 150s
+and locks at 300s. GNOME solves this with playback inhibition; this
+daemon is the labwc equivalent:
+
+  * Primary signal: MPRIS — `playerctl status` == "Playing"
+    (Firefox/Zen/YouTube, mpv, browsers...).
+  * Fallback signal: the screen content is changing. Periodically
+    samples a tiny (160x90 gray) frame via grim+ffmpeg, excluding
+    the topbar rows (clock/CPU/MEM tick constantly), and compares
+    with the previous sample. Sampling is expensive (~0.5s), so it
+    only runs when nothing reports Playing, with backoff 10s -> 30s
+    on a static screen.
+
+While either signal says "active", it sends an unbound F13 keypress
+(wtype -k F13) every 20s, which resets the compositor idle timer
+swayidle listens to. (Verified empirically: modifier-only taps do
+NOT reset wlroots idle; a real key press does. F13 is bound nowhere,
+so it has no app side-effects.) Single instance via flock; exits
+silently if one is already running.
+
+Debug: IDLE_WATCH_DEBUG=1 prints state to stderr.
+"""
+import fcntl
+import os
+import subprocess
+import sys
+import time
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+LOCK_PATH = os.path.join(RUN, "idle-watch.lock")
+DEBUG = bool(os.environ.get("IDLE_WATCH_DEBUG"))
+DEVNULL = subprocess.DEVNULL
+
+FRAME_W, FRAME_H = 160, 90
+FRAME_BYTES = FRAME_W * FRAME_H
+TOPBAR_ROWS = 3          # 30px topbar at 0.1 scale, rounded up
+DIFF_THRESHOLD = 0.05    # >=5% of sampled pixels changed a lot
+TAP_INTERVAL = 20        # seconds between idle-reset taps
+SAMPLE_MIN, SAMPLE_MAX = 10, 30
+
+
+def log(*args):
+    if DEBUG:
+        print("idle-watch:", *args, file=sys.stderr, flush=True)
+
+
+def acquire_single():
+    os.makedirs(RUN, exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    return fd
+
+
+def is_playing():
+    try:
+        r = subprocess.run(["playerctl", "status"], stdout=subprocess.PIPE,
+                           stderr=DEVNULL, timeout=3, text=True)
+        return r.returncode == 0 and r.stdout.strip() == "Playing"
+    except Exception:
+        return False
+
+
+def sample_frame():
+    """Tiny grayscale frame (160x90) of the whole output, or None."""
+    try:
+        grim = subprocess.Popen(["grim", "-s", "0.1", "-"],
+                                stdout=subprocess.PIPE, stderr=DEVNULL)
+        ff = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-i", "pipe:",
+             "-vf", "format=gray,scale={}x{}".format(FRAME_W, FRAME_H),
+             "-f", "rawvideo", "-"],
+            stdin=grim.stdout, stdout=subprocess.PIPE, stderr=DEVNULL)
+        if grim.stdout:
+            grim.stdout.close()
+        data, _ = ff.communicate(timeout=10)
+        grim.wait(timeout=5)
+        return data if len(data) == FRAME_BYTES else None
+    except Exception:
+        return None
+
+
+def diff_fraction(prev, cur):
+    start = TOPBAR_ROWS * FRAME_W
+    changed = 0
+    total = 0
+    for a, b in zip(prev[start:], cur[start:]):
+        total += 1
+        if abs(a - b) > 24:
+            changed += 1
+    return changed / total if total else 0.0
+
+
+def tap():
+    # F13: unbound in labwc and effectively everywhere; a real key
+    # press+release resets wlroots idle (a modifier-only tap doesn't).
+    subprocess.run(["wtype", "-k", "F13"], stdout=DEVNULL,
+                   stderr=DEVNULL, timeout=3)
+
+
+def main():
+    _lock_fd = acquire_single()  # noqa: F841 (held for process life)
+    last_tap = 0.0
+    prev = None
+    next_sample = 0.0
+    backoff = SAMPLE_MIN
+    log("started, pid", os.getpid())
+    while True:
+        try:
+            now = time.time()
+            active = False
+            if is_playing():
+                active = True
+                prev = None
+                backoff = SAMPLE_MIN
+                next_sample = 0.0
+                log("active: MPRIS playing")
+            elif now >= next_sample:
+                frame = sample_frame()
+                if frame is not None and prev is not None:
+                    frac = diff_fraction(prev, frame)
+                    log("sample diff frac={:.3f}".format(frac))
+                    active = frac >= DIFF_THRESHOLD
+                if frame is not None:
+                    prev = frame
+                if active:
+                    backoff = SAMPLE_MIN
+                    next_sample = now + SAMPLE_MIN
+                else:
+                    next_sample = now + backoff
+                    backoff = min(SAMPLE_MAX, backoff + 10)
+            if active and now - last_tap >= TAP_INTERVAL:
+                tap()
+                last_tap = now
+                log("tap (idle reset)")
+        except Exception as exc:  # never die on a transient error
+            log("error:", repr(exc))
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

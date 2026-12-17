@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Tailscale quick menu (fuzzel): copy IPs, switch exit node/account.
+
+Set TAILSCALE_MENU_DRY=1 to print the menu instead of showing fuzzel.
+"""
+import json
+import os
+import subprocess
+import sys
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def main() -> int:
+    r = run(["tailscale", "status", "--json"])
+    try:
+        d = json.loads(r.stdout)
+    except Exception:
+        d = {}
+    self_node = d.get("Self") or {}
+    ips = self_node.get("TailscaleIPs") or []
+    state = d.get("BackendState", "unknown")
+    exit_status = self_node.get("ExitNodeStatus") or {}
+    current_exit = exit_status.get("HostName") or exit_status.get("PublicKey") or ""
+
+    actions = []  # (label, argv-to-run)
+
+    def copy_action(text):
+        return ["sh", "-c", f"printf %s {text!r} | wl-copy"]
+
+    ipv4 = next((i for i in ips if "." in i), "")
+    ipv6 = next((i for i in ips if ":" in i), "")
+    if ipv4:
+        actions.append((f"Copy my IPv4: {ipv4}", copy_action(ipv4)))
+    if ipv6:
+        actions.append((f"Copy my IPv6: {ipv6}", copy_action(ipv6)))
+
+    if current_exit:
+        actions.append((f"Exit node: {current_exit} (clear)",
+                        ["tailscale", "set", "--exit-node="]))
+    for peer in (d.get("Peer") or {}).values():
+        offers = peer.get("ExitNodeOption") or peer.get("ExitNode")
+        pips = peer.get("TailscaleIPs") or []
+        if offers and pips:
+            actions.append((f"Use exit node: {peer.get('HostName','?')} ({pips[0]})",
+                            ["tailscale", "set", f"--exit-node={pips[0]}"]))
+
+    for peer in (d.get("Peer") or {}).values():
+        pips = peer.get("TailscaleIPs") or []
+        if pips:
+            actions.append((f"Copy IP: {peer.get('HostName','?')} {pips[0]}",
+                            copy_action(pips[0])))
+
+    actions.append(("Switch Tailscale account",
+                    ["python3", "/home/glesas/Projects/fp-trackpad-binds/fp-tailscale-toggle.py"]))
+    if state == "Running":
+        actions.append(("Bring interface down", ["tailscale", "down"]))
+    else:
+        actions.append(("Bring interface up", ["tailscale", "up"]))
+
+    labels = [a[0] for a in actions]
+    if os.environ.get("TAILSCALE_MENU_DRY"):
+        print("\n".join(labels))
+        return 0
+
+    sel = run(["fuzzel", "--dmenu", "--prompt=Tailscale: "], input="\n".join(labels))
+    choice = sel.stdout.strip()
+    for label, argv in actions:
+        if label == choice:
+            run(argv)
+            subprocess.run(["notify-send", "Tailscale", label])
+            break
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

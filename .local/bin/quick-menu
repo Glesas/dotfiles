@@ -1,0 +1,661 @@
+#!/usr/bin/env python3
+"""quick-menu — battery-click quick settings panel (labwc/Waybar).
+
+Gtk3 layer-shell panel (top-right, like clipboard-widget) with real
+sliders: screen brightness, speaker/sound volume (above the mic,
+0-150%) and microphone volume. Arrow keys adjust the active
+(highlighted) slider — Left/Right and Up/Down by 1 (Shift = 10),
+PgUp/PgDn by 10, Home/End for min/max; Tab cycles between the
+sliders, clicking/dragging a slider activates it, Esc or click-away
+closes. Launching
+while open closes it (toggle, pidfile+flock).
+
+Set QUICK_MENU_DRY=1 to print a text menu instead of opening the panel
+(kept from the previous fuzzel version, for tests/diagnostics).
+The old fuzzel implementation is preserved as quick-menu.fuzzel.bak.
+"""
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
+
+HOME = os.path.expanduser("~")
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+LOCK_PATH = os.path.join(RUN, "quick-menu.lock")
+PID_PATH = os.path.join(RUN, "quick-menu.pid")
+BACKLIGHT = "/sys/class/backlight/intel_backlight"
+DEVNULL = subprocess.DEVNULL
+
+
+def run(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=DEVNULL, timeout=timeout, text=True)
+    except Exception:
+        return None
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, stdout=DEVNULL, stderr=DEVNULL,
+                         stdin=DEVNULL, start_new_session=True)
+    except Exception:
+        pass
+
+
+def acquire_or_toggle():
+    """Single-instance via flock; second launch closes the panel."""
+    os.makedirs(RUN, exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            pid = int(open(PID_PATH).read().strip())
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+        sys.exit(0)
+    with open(PID_PATH, "w") as f:
+        f.write(str(os.getpid()))
+    return fd
+
+
+# ---------------- state getters ----------------
+
+def get_brightness_pct():
+    try:
+        cur = int(open(os.path.join(BACKLIGHT, "brightness")).read())
+        mx = int(open(os.path.join(BACKLIGHT, "max_brightness")).read())
+        if mx > 0:
+            return int(round(100 * cur / mx))
+    except Exception:
+        pass
+    return 50
+
+
+def get_mic():
+    """Return (pct, muted) for the default audio source."""
+    r = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"])
+    if r is None or not r.stdout:
+        return 0, False
+    parts = r.stdout.split()
+    try:
+        pct = int(round(float(parts[1]) * 100))
+    except Exception:
+        pct = 0
+    return pct, ("MUTED" in r.stdout)
+
+
+def get_output():
+    """Return pct for the default audio sink (speaker/sound)."""
+    r = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+    if r is None or not r.stdout:
+        return 0
+    parts = r.stdout.split()
+    try:
+        return int(round(float(parts[1]) * 100))
+    except Exception:
+        return 0
+
+
+def get_kbd():
+    raw = run(["brightnessctl", "-d", "tpacpi::kbd_backlight", "get"])
+    mx = run(["brightnessctl", "-d", "tpacpi::kbd_backlight", "max"])
+    raw_v = int(raw.stdout.strip()) if raw and raw.stdout.strip().isdigit() else 0
+    mx_v = int(mx.stdout.strip()) if mx and mx.stdout.strip().isdigit() else 2
+    if mx_v == 2:
+        name = {0: "off", 1: "low"}.get(raw_v, "high")
+    elif raw_v == 0:
+        name = "off"
+    elif raw_v < mx_v:
+        name = "low"
+    else:
+        name = "high"
+    return raw_v, mx_v, name
+
+
+def get_wifi_label():
+    r = run(["nmcli", "radio", "wifi"])
+    state = r.stdout.strip() if r and r.stdout else "unknown"
+    if state == "enabled":
+        return "Wi-Fi: on (tap to turn off)"
+    if state == "disabled":
+        return "Wi-Fi: off (tap to turn on)"
+    return "Wi-Fi: " + state
+
+
+def get_bt_label():
+    r = run(["rfkill", "list", "bluetooth"])
+    blocked = None
+    if r:
+        for line in r.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("Soft blocked:"):
+                blocked = s.split(":", 1)[1].strip()
+    if blocked == "yes":
+        return "Bluetooth: off (tap to turn on)"
+    if blocked == "no":
+        return "Bluetooth: on (tap to turn off)"
+    return "Bluetooth: unknown"
+
+
+# Battery charging-limit presets: (sudoers key, label, start%, stop%).
+# Applied by the root helper /usr/local/libexec/set-battery-limit
+# (installed once via ~/Projects/labwc/install-battery-limit-helper.sh);
+# QS cycles Full -> Balanced -> Saver on battery-button click.
+CHARGE_PRESETS = [
+    ("full", "Full", 95, 100),
+    ("balanced", "Balanced", 75, 80),
+    ("saver", "Saver", 55, 60),
+]
+CHARGE_HELPER = "/usr/local/libexec/set-battery-limit"
+
+
+def _sysfs_int(name):
+    try:
+        return int(open(
+            "/sys/class/power_supply/BAT0/{}".format(name)).read().strip())
+    except Exception:
+        return None
+
+
+def get_battery():
+    """Return (capacity%, start_threshold, stop_threshold)."""
+    pct = _sysfs_int("capacity")
+    start = _sysfs_int("charge_control_start_threshold")
+    stop = _sysfs_int("charge_control_end_threshold")
+    if start is None or stop is None:
+        r = run(["upower", "-i",
+                 "/org/freedesktop/UPower/devices/battery_BAT0"], timeout=5)
+        if r:
+            for line in r.stdout.splitlines():
+                if "charge-start-threshold" in line and start is None:
+                    start = line.split()[-1].rstrip("%")
+                elif "charge-end-threshold" in line and stop is None:
+                    stop = line.split()[-1].rstrip("%")
+    return (pct if pct is not None else "?",
+            start if start is not None else "?",
+            stop if stop is not None else "?")
+
+
+def charge_preset(start, stop):
+    for key, label, s, e in CHARGE_PRESETS:
+        if str(start) == str(s) and str(stop) == str(e):
+            return key, label
+    return None, "Custom"
+
+
+def battery_button_label(pct, start, stop):
+    _key, label = charge_preset(start, stop)
+    return "Battery: {}% · {} {}%".format(pct, label, stop)
+
+
+def dry_menu():
+    bpct = get_brightness_pct()
+    mpct, muted = get_mic()
+    _raw, _mx, kbd_name = get_kbd()
+    batpct, lim_start, lim_end = get_battery()
+    _ckey, clabel = charge_preset(lim_start, lim_end)
+    lines = [
+        "Screen brightness: {}%".format(bpct),
+        "Sound volume: {}%".format(get_output()),
+        "Mic volume: {}%".format(mpct),
+        "Unmute microphone" if muted else "Mute microphone",
+        "Audio settings (per-app volumes)",
+        "Keyboard backlight: {} (tap to cycle)".format(kbd_name),
+        get_wifi_label(),
+        "Wi-Fi networks...",
+        get_bt_label(),
+        "Battery: {}% ({} charging limit {}%-{}%; tap to cycle)".format(
+            batpct, clabel, lim_start, lim_end),
+        "Phone (GSConnect)",
+        "Tailscale...",
+        "Suspend",
+        "Logout",
+        "Reboot",
+        "Shutdown",
+    ]
+    print("\n".join(lines))
+
+
+# ---------------- panel ----------------
+
+class QuickMenu:
+    def __init__(self):
+        self._syncing = False
+        self._dragging = set()
+        self._pending = {}   # name -> GLib timeout id
+        self._closed = False
+        self._sliders = {}   # key -> (scale, value_label, name_label)
+        self._active = "bright"
+
+        # Click-away catch window (below panel), like clipboard-widget.
+        self.catch_win = Gtk.Window()
+        GtkLayerShell.init_for_window(self.catch_win)
+        GtkLayerShell.set_layer(self.catch_win, GtkLayerShell.Layer.OVERLAY)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+                     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(self.catch_win, edge, True)
+        GtkLayerShell.set_keyboard_mode(
+            self.catch_win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+        catch_css = Gtk.CssProvider()
+        catch_css.load_from_data(b"window { background-color: transparent; }")
+        self.catch_win.get_style_context().add_provider(
+            catch_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        catch_ev = Gtk.EventBox()
+        catch_ev.connect("button-press-event", lambda _e, _ev: self._close())
+        self.catch_win.add(catch_ev)
+
+        self.win = Gtk.Window()
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 38)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 8)
+        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
+                     GtkLayerShell.KeyboardMode.ON_DEMAND)
+        GtkLayerShell.set_keyboard_mode(self.win, kb)
+        self.win.set_size_request(440, -1)
+
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+          window { background-color: rgba(16,16,16,0.97);
+                   border: 2px solid #A74F5A; border-radius: 12px; }
+          button { background-color: transparent; color: #dedede;
+                   border-radius: 6px; padding: 3px 8px; font-size: 12px; }
+          button:hover { background-color: #A74F5A; color: #ffffff; }
+          label.slider-name { color: #dedede; font-size: 12px; }
+          label.slider-name-active { color: #CD7A86; font-size: 12px;
+                                     font-weight: bold; }
+          scale.slider-active trough { border: 1px solid #CD7A86;
+                                       border-radius: 6px; }
+          label.slider-val { color: #CD7A86; font-size: 12px;
+                             font-weight: bold; }
+          label.hint { color: #9b9b9b; font-size: 10px; font-style: italic; }
+          separator { background-color: #CD7A86; min-height: 2px;
+                      margin-top: 4px; margin-bottom: 4px; }
+        """)
+        self.win.get_style_context().add_provider(
+            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                        margin=12)
+        self.win.add(panel)
+
+        # --- sliders ---
+        self.bright_scale, self.bright_val = self._make_slider(
+            panel, "🔆 Brightness", 5, 100, max(5, get_brightness_pct()),
+            "bright", self._apply_brightness)
+        self.out_scale, self.out_val = self._make_slider(
+            panel, "🔊 Sound", 0, 150, get_output(),
+            "out", self._apply_output)
+        mpct, muted = get_mic()
+        self.mic_scale, self.mic_val = self._make_slider(
+            panel, "🎤 Mic", 0, 150, mpct, "mic", self._apply_mic)
+        self.mute_btn = Gtk.Button(label="Unmute" if muted else "Mute")
+        self.mute_btn.set_tooltip_text("Mute/unmute microphone")
+        self.mute_btn.connect("clicked", lambda _b: self._toggle_mute())
+        # mic row gets the mute button appended after the value label
+        mic_row = self.mic_scale.get_parent()
+        mic_row.pack_start(self.mute_btn, False, False, 0)
+        mic_row.show_all()
+
+        panel.pack_start(Gtk.Separator(), False, False, 0)
+
+        # --- buttons grid ---
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        grid.set_column_homogeneous(True)
+        panel.pack_start(grid, False, False, 0)
+
+        self.audio_btn = Gtk.Button(label="🎧 Audio settings")
+        self.audio_btn.connect(
+            "clicked", lambda _b: self._close_then(["pavucontrol"]))
+        grid.attach(self.audio_btn, 0, 0, 2, 1)
+
+        _raw, _mx, kbd_name = get_kbd()
+        self.kbd_btn = Gtk.Button(
+            label="Keyboard backlight: {}".format(kbd_name))
+        self.kbd_btn.connect("clicked", lambda _b: self._cycle_kbd())
+        grid.attach(self.kbd_btn, 0, 1, 1, 1)
+
+        self.wifi_btn = Gtk.Button(label=get_wifi_label())
+        # label is long; keep the leading "Wi-Fi:" part user-facing
+        self.wifi_btn.connect("clicked", lambda _b: self._toggle_wifi())
+        grid.attach(self.wifi_btn, 1, 1, 1, 1)
+
+        self.bt_btn = Gtk.Button(label=get_bt_label())
+        self.bt_btn.connect("clicked", lambda _b: self._toggle_bt())
+        grid.attach(self.bt_btn, 0, 2, 1, 1)
+
+        self.net_btn = Gtk.Button(label="Wi-Fi networks…")
+        self.net_btn.connect("clicked", lambda _b: self._wifi_networks())
+        grid.attach(self.net_btn, 1, 2, 1, 1)
+
+        batpct, lim_start, lim_end = get_battery()
+        self.bat_btn = Gtk.Button(
+            label=battery_button_label(batpct, lim_start, lim_end))
+        _ck, _cl = charge_preset(lim_start, lim_end)
+        self.bat_btn.set_tooltip_text(
+            "Charging limit: {} (charge {}%-{}%) — tap to cycle "
+            "Full/Balanced/Saver".format(_cl, lim_start, lim_end))
+        self.bat_btn.connect("clicked", lambda _b: self._cycle_battery())
+        grid.attach(self.bat_btn, 0, 3, 1, 1)
+
+        self.gs_btn = Gtk.Button(label="Phone (GSConnect)")
+        self.gs_btn.connect("clicked", lambda _b: self._close_then(
+            ["gtk-launch",
+             "org.gnome.Shell.Extensions.GSConnect.Preferences"]))
+        grid.attach(self.gs_btn, 1, 3, 1, 1)
+
+        self.ts_btn = Gtk.Button(label="Tailscale…")
+        self.ts_btn.connect("clicked", lambda _b: self._close_then(
+            [os.path.join(HOME, ".local/bin/tailscale-menu")]))
+        grid.attach(self.ts_btn, 0, 4, 2, 1)
+
+        panel.pack_start(Gtk.Separator(), False, False, 0)
+
+        power = Gtk.Grid(column_spacing=6, row_spacing=6)
+        power.set_column_homogeneous(True)
+        panel.pack_start(power, False, False, 0)
+        for i, (label, cmd) in enumerate([
+                ("Suspend", ["loginctl", "suspend"]),
+                ("Logout", ["labwc", "-e"]),
+                ("Reboot", ["loginctl", "reboot"]),
+                ("Shutdown", ["loginctl", "poweroff"])]):
+            btn = Gtk.Button(label=label)
+            btn.connect("clicked", lambda _b, c=cmd: self._close_then(c))
+            power.attach(btn, i, 0, 1, 1)
+
+        hint = Gtk.Label(label="←/→ adjust · Tab switches slider · "
+                               "click/drag slider · Esc closes")
+        hint.get_style_context().add_class("hint")
+        hint.set_xalign(0.5)
+        panel.pack_start(hint, False, False, 0)
+
+        self.win.connect("key-press-event", self._on_key)
+        self.win.connect("delete-event", lambda _w, _e: self._close())
+
+        self._set_active("bright")
+        self.catch_win.show_all()
+        self.win.show_all()
+
+        # Refresh slider values if changed externally (Fn keys, waybar
+        # wheel, pavucontrol) — cheap getters, skipped while dragging.
+        GLib.timeout_add(700, self._refresh)
+
+    # ---------- sliders ----------
+
+    def _make_slider(self, panel, name, lo, hi, initial, key, apply_fn):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        panel.pack_start(row, False, False, 0)
+        lbl = Gtk.Label(label=name)
+        lbl.get_style_context().add_class("slider-name")
+        lbl.set_size_request(118, -1)
+        lbl.set_xalign(0)
+        row.pack_start(lbl, False, False, 0)
+
+        adj = Gtk.Adjustment(value=initial, lower=lo, upper=hi,
+                             step_increment=1, page_increment=10)
+        scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL,
+                          adjustment=adj)
+        # Scales are not focusable: arrow keys are handled at window
+        # level for the "active" slider (Gtk focus proved unreliable
+        # here — a focused scale is not guaranteed in layer-shell).
+        # Mouse drag and wheel adjusting are unaffected.
+        scale.set_can_focus(False)
+        scale.set_draw_value(False)
+        scale.set_size_request(170, -1)
+        scale.set_tooltip_text(
+            "←/→ or ↑/↓ adjust · PgUp/PgDn faster · Home/End min/max")
+        row.pack_start(scale, True, True, 0)
+
+        val = Gtk.Label(label="{}%".format(initial))
+        val.get_style_context().add_class("slider-val")
+        val.set_size_request(42, -1)
+        val.set_xalign(1)
+        row.pack_start(val, False, False, 0)
+
+        def on_changed(_s, v=val, k=key, fn=apply_fn):
+            if self._syncing:
+                return
+            pct = int(round(adj.get_value()))
+            v.set_text("{}%".format(pct))
+            self._debounced(k, pct, fn)
+
+        scale.connect("value-changed", on_changed)
+
+        def on_press(_s, event, k=key, sc=scale, a=adj):
+            self._dragging.add(k)
+            self._set_active(k)
+            # Click-to-position: stock Gtk trough clicks only page
+            # ±page_increment; jump to the clicked point instead.
+            # Returning False lets Gtk's own press handling run next,
+            # starting a drag from the (now repositioned) knob.
+            try:
+                start, end = sc.get_slider_range()
+                if end > start:
+                    frac = (event.x - start) / (end - start)
+                    frac = max(0.0, min(1.0, frac))
+                    a.set_value(a.get_lower()
+                                + frac * (a.get_upper() - a.get_lower()))
+            except Exception:
+                pass
+            return False
+
+        def on_scroll(_s, _e, k=key):
+            self._set_active(k)
+            return False
+
+        scale.connect("button-press-event", on_press)
+        scale.connect("button-release-event",
+                      lambda _s, _e, k=key: self._dragging.discard(k))
+        scale.connect("scroll-event", on_scroll)
+        self._sliders[key] = (scale, val, lbl)
+        return scale, val
+
+    def _set_active(self, key):
+        self._active = key
+        for k, (scale, _val, lbl) in self._sliders.items():
+            if k == key:
+                scale.get_style_context().add_class("slider-active")
+                lbl.get_style_context().add_class("slider-name-active")
+            else:
+                scale.get_style_context().remove_class("slider-active")
+                lbl.get_style_context().remove_class("slider-name-active")
+
+    def _debounced(self, key, pct, fn):
+        old = self._pending.pop(key, None)
+        if old:
+            GLib.source_remove(old)
+        self._pending[key] = GLib.timeout_add(
+            90, lambda: (fn(pct), self._pending.pop(key, None), False)[-1])
+
+    def _apply_brightness(self, pct):
+        run(["brightnessctl", "-d", "intel_backlight",
+             "set", "{}%".format(pct), "-q"])
+
+    def _apply_output(self, pct):
+        run(["wpctl", "set-volume", "-l", "1.5",
+             "@DEFAULT_AUDIO_SINK@", "{}%".format(pct)])
+
+    def _apply_mic(self, pct):
+        run(["wpctl", "set-volume", "-l", "1.5",
+             "@DEFAULT_AUDIO_SOURCE@", "{}%".format(pct)])
+
+    def _set_slider(self, scale, val, pct):
+        self._syncing = True
+        try:
+            scale.get_adjustment().set_value(pct)
+            val.set_text("{}%".format(pct))
+        finally:
+            self._syncing = False
+
+    def _refresh(self):
+        if self._closed:
+            return False
+        # Skip a slider while it is being dragged OR while a debounced
+        # apply from an arrow/drag change is still pending, so the
+        # refresh can't overwrite (and lose) the user's adjustment.
+        if "bright" not in self._dragging and "bright" not in self._pending:
+            self._set_slider(self.bright_scale, self.bright_val,
+                             max(5, get_brightness_pct()))
+        if "out" not in self._dragging and "out" not in self._pending:
+            self._set_slider(self.out_scale, self.out_val, get_output())
+        if "mic" not in self._dragging and "mic" not in self._pending:
+            mpct, muted = get_mic()
+            self._set_slider(self.mic_scale, self.mic_val, mpct)
+            self.mute_btn.set_label("Unmute" if muted else "Mute")
+        return True
+
+    # ---------- button actions ----------
+
+    def _toggle_mute(self):
+        run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+        _pct, muted = get_mic()
+        self.mute_btn.set_label("Unmute" if muted else "Mute")
+
+    def _cycle_kbd(self):
+        raw, mx, _name = get_kbd()
+        nxt = (raw + 1) % (mx + 1)
+        run(["brightnessctl", "-d", "tpacpi::kbd_backlight",
+             "set", str(nxt), "-q"])
+        _r, _m, name = get_kbd()
+        self.kbd_btn.set_label("Keyboard backlight: {}".format(name))
+
+    def _toggle_wifi(self):
+        run(["nmcli", "radio", "wifi", "toggle"], timeout=15)
+        self.wifi_btn.set_label(get_wifi_label())
+
+    def _toggle_bt(self):
+        run(["rfkill", "toggle", "bluetooth"])
+        self.bt_btn.set_label(get_bt_label())
+
+    def _cycle_battery(self):
+        _pct, start, stop = get_battery()
+        cur_key, _label = charge_preset(start, stop)
+        keys = [p[0] for p in CHARGE_PRESETS]
+        if cur_key in keys:
+            nxt = CHARGE_PRESETS[(keys.index(cur_key) + 1) % len(keys)]
+        else:
+            nxt = CHARGE_PRESETS[0]
+        key, label, s, e = nxt
+        r = run(["sudo", "-n", CHARGE_HELPER, key], timeout=15)
+        if r is not None and r.returncode == 0:
+            pct2, start2, stop2 = get_battery()
+            self.bat_btn.set_label(
+                battery_button_label(pct2, start2, stop2))
+            spawn(["notify-send", "Charging limit",
+                   "{}: charge {}%-{}% (applies now and after reboot)".format(
+                       label, s, e)])
+        else:
+            installer = os.path.join(
+                HOME, "Projects/labwc/install-battery-limit-helper.sh")
+            spawn(["notify-send", "-u", "critical",
+                   "Battery charging limit",
+                   "Could not apply preset (root helper not installed?). "
+                   "One-time setup: sudo sh {}".format(installer)])
+
+    def _wifi_networks(self):
+        script = (
+            "nets=$(nmcli -t -f SSID,SIGNAL device wifi list 2>/dev/null "
+            "| awk -F: '!seen[$1]++ {print $1 \" (\" $2 \"%)\"}'); "
+            "net=$(printf '%s\\n' \"$nets\" | fuzzel --dmenu "
+            "--prompt='Wi-Fi: '); "
+            "ssid=$(printf '%s' \"$net\" | sed 's/ ([0-9]*%)$//'); "
+            "[ -n \"$ssid\" ] && ghostty -e sh -c "
+            "\"nmcli device wifi connect '$ssid'; sleep 3\""
+        )
+        self._close_then(["sh", "-c", script])
+
+    # ---------- lifecycle ----------
+
+    def _on_key(self, _win, event):
+        kv = event.keyval
+        if kv == Gdk.KEY_Escape:
+            self._close()
+            return True
+        if kv in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
+            order = ["bright", "out", "mic"]
+            nxt = order[(order.index(self._active) + 1) % len(order)]
+            self._set_active(nxt)
+            return True
+        scale, _val, _lbl = self._sliders[self._active]
+        adj = scale.get_adjustment()
+        step = 10 if (event.state & Gdk.ModifierType.SHIFT_MASK) else 1
+        delta = None
+        if kv in (Gdk.KEY_Right, Gdk.KEY_Up):
+            delta = step
+        elif kv in (Gdk.KEY_Left, Gdk.KEY_Down):
+            delta = -step
+        elif kv == Gdk.KEY_Page_Up:
+            delta = 10
+        elif kv == Gdk.KEY_Page_Down:
+            delta = -10
+        elif kv == Gdk.KEY_Home:
+            adj.set_value(adj.get_lower())
+            return True
+        elif kv == Gdk.KEY_End:
+            adj.set_value(adj.get_upper())
+            return True
+        if delta is not None:
+            v = adj.get_value() + delta
+            v = max(adj.get_lower(), min(adj.get_upper(), v))
+            adj.set_value(v)  # fires value-changed -> label + apply
+            return True
+        return False
+
+    def _close_then(self, cmd):
+        # Spawn FIRST, then close: scheduling the spawn after
+        # Gtk.main_quit() meant the timer never fired and the button
+        # did nothing. The panel closes 180ms later; the new UI
+        # (fuzzel menu, pavucontrol) is a detached session and gets
+        # keyboard focus once the panel unmaps.
+        spawn(cmd)
+        GLib.timeout_add(180, lambda: (self._close(), False)[-1])
+
+    def _close(self):
+        if self._closed:
+            return
+        self._closed = True
+        for tid in self._pending.values():
+            GLib.source_remove(tid)
+        self._pending.clear()
+        try:
+            self.catch_win.destroy()
+        except Exception:
+            pass
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+
+def main():
+    if os.environ.get("QUICK_MENU_DRY"):
+        dry_menu()
+        return
+    lock_fd = acquire_or_toggle()  # noqa: F841 (held for process life)
+    app = QuickMenu()  # noqa: F841
+    try:
+        Gtk.main()
+    finally:
+        try:
+            if int(open(PID_PATH).read().strip()) == os.getpid():
+                os.unlink(PID_PATH)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

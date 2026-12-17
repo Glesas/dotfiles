@@ -1,0 +1,41 @@
+#!/bin/sh
+# launcher — app drawer (fuzzel) with a temporary overlay Waybar.
+#
+# The normal bar sits on layer "top", underneath fullscreen windows
+# (YouTube fullscreen, games). While the drawer is open we also run a
+# second Waybar instance from config-overlay.jsonc (layer "overlay",
+# exclusive zone off) — pixel-identical, so over a normal desktop it
+# simply covers the regular bar, and over fullscreen it is the only
+# bar visible. When fuzzel exits (launch/Esc), the overlay instance
+# is killed and the regular bar sinks back under any fullscreen
+# surface on its own.
+#
+# Bound in rc.xml to Super_L (release), Super+A, Alt+F2, XF86Search.
+set -u
+
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+PIDFILE="$RUN/waybar-overlay.pid"
+OVL_PID=""
+
+cleanup() {
+  if [ -n "$OVL_PID" ]; then
+    kill "$OVL_PID" 2>/dev/null
+  fi
+  rm -f "$PIDFILE"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# Clear a leftover overlay instance from a crashed previous run.
+if [ -f "$PIDFILE" ]; then
+  kill "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null
+  rm -f "$PIDFILE"
+fi
+
+waybar -c "$HOME/.config/waybar/config-overlay.jsonc" \
+       -s "$HOME/.config/waybar/style.css" >/dev/null 2>&1 &
+OVL_PID=$!
+echo "$OVL_PID" > "$PIDFILE"
+
+fuzzel
+exit $?

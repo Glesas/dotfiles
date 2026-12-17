@@ -1,0 +1,11 @@
+#!/bin/sh
+
+sleep 3
+
+pgrep -x pipewire >/dev/null || pipewire &
+sleep 1
+
+pgrep -x wireplumber >/dev/null || wireplumber &
+sleep 1
+
+pgrep -x pipewire-pulse >/dev/null || pipewire-pulse &

@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""clipboard-widget — GNOME Clipboard Indicator clone for labwc/Waybar.
+
+Panel (top-right, layer-shell): pinned items on top, this-session copies
+below. Pins persist in ~/.local/share/clipboard-widget/ (text in
+pins.json, images as files; own 50 MB cap, oldest evicted first with a
+warning — never the newest pin); session history persists separately in
+~/.cache/clipboard-widget/ (5 MB cap, oldest pruned first).
+Private mode toggle stops session recording. Launching while open
+closes the panel (toggle). Clicking an item copies it and closes.
+"""
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GdkPixbuf, Gtk, GtkLayerShell, Pango  # noqa: E402
+
+HOME = os.path.expanduser("~")
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+SESS_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME",
+                                       os.path.join(HOME, ".cache")),
+                        "clipboard-widget")
+SESS_FILE = os.path.join(SESS_DIR, "session.jsonl")
+SESS_IMGS = os.path.join(SESS_DIR, "images")
+PRIVATE_FLAG = os.path.join(SESS_DIR, "private")
+PIN_DIR = os.path.join(HOME, ".local", "share", "clipboard-widget")
+PIN_FILE = os.path.join(PIN_DIR, "pins.json")
+PIN_IMGS = os.path.join(PIN_DIR, "images")
+LOCK_PATH = os.path.join(RUN, "clipboard-widget.lock")
+PID_PATH = os.path.join(RUN, "clipboard-widget.pid")
+
+
+def acquire_or_toggle():
+    """Single-instance via flock (non-inheritable fd: children like
+    wl-copy won't hold it). Second launch closes the running panel."""
+    import fcntl
+
+    os.makedirs(RUN, exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            pid = int(open(PID_PATH).read().strip())
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+        sys.exit(0)
+    with open(PID_PATH, "w") as f:
+        f.write(str(os.getpid()))
+    return fd
+
+
+def load_pins():
+    os.makedirs(PIN_IMGS, exist_ok=True)
+    if os.path.exists(PIN_FILE):
+        try:
+            return json.load(open(PIN_FILE))
+        except Exception:
+            return []
+    # Seed from the GNOME-cache rescue export (one-off migration).
+    pins = []
+    exports = sorted(glob.glob(os.path.join(HOME, "clipboard-pins-export-*", "pins.txt")))
+    if exports:
+        text = open(exports[-1]).read().rstrip("\n")
+        if text:
+            pins.append({"kind": "text", "text": text,
+                         "hash": hashlib.md5(text.encode()).hexdigest()})
+    save_pins(pins)
+    return pins
+
+
+def save_pins(pins):
+    os.makedirs(PIN_DIR, exist_ok=True)
+    with open(PIN_FILE, "w") as f:
+        json.dump(pins, f)
+
+
+def load_session():
+    if not os.path.exists(SESS_FILE):
+        return []
+    try:
+        with open(SESS_FILE) as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except Exception:
+        return []
+
+
+def entry_hash(entry, base_dir):
+    if entry.get("hash"):
+        return entry["hash"]
+    if entry.get("kind") == "text":
+        return hashlib.md5(entry.get("text", "").encode()).hexdigest()
+    return None
+
+
+def entry_data(entry, base_dir):
+    """Return (mime, bytes) for copying this entry to the clipboard."""
+    if entry.get("kind") == "text":
+        return "text/plain", entry.get("text", "").encode()
+    path = os.path.join(base_dir, entry.get("file", ""))
+    mime = "image/gif" if entry.get("kind") == "gif" else "image/png"
+    with open(path, "rb") as f:
+        return mime, f.read()
+
+
+def thumb_pixbuf(path):
+    try:
+        pb = GdkPixbuf.Pixbuf.new_from_file(path)
+    except Exception:
+        return None, None
+    w, h = pb.get_width(), pb.get_height()
+    if h > 0:
+        nw = max(16, int(w * 44 / h))
+        pb = pb.scale_simple(nw, 44, GdkPixbuf.InterpType.BILINEAR)
+    return pb, (w, h)
+
+
+class Widget:
+    def __init__(self):
+        self.pins = load_pins()
+        # Catch window (created first = below): fullscreen transparent
+        # layer; clicks landing on it close the panel.
+        self.catch_win = Gtk.Window()
+        GtkLayerShell.init_for_window(self.catch_win)
+        GtkLayerShell.set_layer(self.catch_win, GtkLayerShell.Layer.OVERLAY)
+        for _edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+                      GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(self.catch_win, _edge, True)
+        GtkLayerShell.set_keyboard_mode(
+            self.catch_win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+        catch_css = Gtk.CssProvider()
+        catch_css.load_from_data(b"window { background-color: transparent; }")
+        self.catch_win.get_style_context().add_provider(
+            catch_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        catch_ev = Gtk.EventBox()
+        catch_ev.connect("button-press-event", lambda _e, _ev: self._close())
+        self.catch_win.add(catch_ev)
+
+        # Panel window (above catch): small top-right surface; the window
+        # CSS background paints it (proven reliable).
+        self.win = Gtk.Window()
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 38)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 8)
+        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
+                     GtkLayerShell.KeyboardMode.ON_DEMAND)
+        GtkLayerShell.set_keyboard_mode(self.win, kb)
+        self.win.set_size_request(460, -1)
+
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+          window { background-color: rgba(16,16,16,0.97);
+                   border: 2px solid #A74F5A; border-radius: 12px; }
+          scrolledwindow, scrolledwindow > viewport {
+                      background-color: rgba(16,16,16,0.97); }
+          button { background-color: transparent; color: #dedede;
+                   border-radius: 6px; padding: 1px 5px; font-size: 11px; }
+          button:hover { background-color: #A74F5A; color: #ffffff; }
+          label.radio-on { color: #CD7A86; font-size: 11px; }
+          label.radio-off { color: #9b9b9b; font-size: 11px; }
+          label.title { color: #dedede; font-weight: bold; font-size: 14px; }
+          label.section { color: #CD7A86; font-weight: bold; font-size: 12px; }
+          label.item { color: #dedede; font-size: 12px; }
+          label.empty { color: #9b9b9b; font-size: 12px; font-style: italic; }
+          eventbox.row:hover { background-color: rgba(167,74,90,0.35); }
+          separator { background-color: #CD7A86; min-height: 2px;
+                      margin-top: 6px; margin-bottom: 6px; }
+          box.preview-frame { background-color: rgba(16,16,16,0.96);
+                              border: 2px solid #A74F5A; border-radius: 12px;
+                              padding: 10px; }
+        """)
+        self.win.get_style_context().add_provider(
+            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+        panel.set_size_request(460, 700)
+        self.win.add(panel)
+
+        self.scrolled = Gtk.ScrolledWindow()
+        self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scrolled.set_propagate_natural_height(True)
+        self.scrolled.set_min_content_height(120)
+        self.scrolled.set_max_content_height(650)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.scrolled.add(self.content)
+        panel.pack_start(self.scrolled, True, True, 0)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.private_btn = Gtk.Button()
+        self.private_btn.connect("clicked", lambda _b: self._toggle_private())
+        footer.pack_start(self.private_btn, False, False, 0)
+        clear_btn = Gtk.Button(label="🗑 Clear session")
+        clear_btn.set_tooltip_text("Clear session history (pins kept)")
+        clear_btn.connect("clicked", lambda _b: self._clear_session())
+        footer.pack_start(clear_btn, False, False, 0)
+        panel.pack_start(footer, False, False, 0)
+
+        self.win.connect("key-press-event", self._on_key)
+        self.win.connect("delete-event", lambda _w, _e: self._close())
+        self._rebuild()
+
+    # ---------- data helpers ----------
+    def _is_private(self):
+        return os.path.exists(PRIVATE_FLAG)
+
+    def _toggle_private(self):
+        os.makedirs(SESS_DIR, exist_ok=True)
+        if self._is_private():
+            try:
+                os.unlink(PRIVATE_FLAG)
+            except OSError:
+                pass
+        else:
+            open(PRIVATE_FLAG, "w").close()
+        self._rebuild()
+
+    def _delete_session_entry(self, entry, base_dir):
+        """Delete one session entry (by content hash) under the recorder lock."""
+        h = entry_hash(entry, base_dir)
+        os.makedirs(SESS_DIR, exist_ok=True)
+        lock_fd = os.open(os.path.join(SESS_DIR, "session.lock"),
+                          os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            rows = load_session()
+            gone = [r for r in rows if r.get("hash") == h]
+            rows = [r for r in rows if r.get("hash") != h]
+            tmp = SESS_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+            os.replace(tmp, SESS_FILE)
+            for r in gone:
+                if r.get("file"):
+                    try:
+                        os.unlink(os.path.join(SESS_IMGS, r["file"]))
+                    except OSError:
+                        pass
+        finally:
+            os.close(lock_fd)
+        self._rebuild()
+
+    def _clear_session(self):
+        os.makedirs(SESS_DIR, exist_ok=True)
+        lock_fd = os.open(os.path.join(SESS_DIR, "session.lock"),
+                          os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                os.unlink(SESS_FILE)
+            except OSError:
+                pass
+            if os.path.isdir(SESS_IMGS):
+                for fn in os.listdir(SESS_IMGS):
+                    try:
+                        os.unlink(os.path.join(SESS_IMGS, fn))
+                    except OSError:
+                        pass
+        finally:
+            os.close(lock_fd)
+        self._rebuild()
+
+    def _pin_from(self, entry, base_dir):
+        h = entry_hash(entry, base_dir)
+        if h and any(p.get("hash") == h for p in self.pins):
+            return
+        if entry.get("kind") == "text":
+            self.pins.append({"kind": "text", "text": entry.get("text", ""), "hash": h})
+        else:
+            src = os.path.join(base_dir, entry.get("file", ""))
+            ext = "gif" if entry.get("kind") == "gif" else "png"
+            dst_name = f"{h}.{ext}"
+            shutil.copy2(src, os.path.join(PIN_IMGS, dst_name))
+            self.pins.append({"kind": entry["kind"], "file": dst_name, "hash": h})
+        save_pins(self.pins)
+        self._enforce_pin_cap()
+
+    def _enforce_pin_cap(self):
+        """Pins cache cap: 50 MB total (pins.json + pin images), enforced
+        oldest-first so the newest pin is never evicted (the old GNOME
+        cache-overflow wipe bug). Separate store from the session cache."""
+
+        def total_size():
+            t = 0
+            if os.path.exists(PIN_FILE):
+                t += os.path.getsize(PIN_FILE)
+            if os.path.isdir(PIN_IMGS):
+                for fn in os.listdir(PIN_IMGS):
+                    try:
+                        t += os.path.getsize(os.path.join(PIN_IMGS, fn))
+                    except OSError:
+                        pass
+            return t
+
+        evicted = 0
+        while len(self.pins) > 1 and total_size() > 50 * 1024 * 1024:
+            old = self.pins.pop(0)
+            if old.get("file"):
+                try:
+                    os.unlink(os.path.join(PIN_IMGS, old["file"]))
+                except OSError:
+                    pass
+            evicted += 1
+        if evicted:
+            save_pins(self.pins)
+            subprocess.run(["notify-send", "Clipboard pins",
+                            f"50 MB pin cache full — {evicted} oldest pin(s) evicted"])
+
+    def _unpin(self, index):
+        pin = self.pins.pop(index)
+        if pin.get("file"):
+            try:
+                os.unlink(os.path.join(PIN_IMGS, pin["file"]))
+            except OSError:
+                pass
+        save_pins(self.pins)
+        self._rebuild()
+
+    def _copy_data(self, entry, base_dir):
+        try:
+            mime, data = entry_data(entry, base_dir)
+        except Exception:
+            return
+        # Tell the recorder to ignore this copy (one-shot hash marker) so
+        # choosing an existing item doesn't re-add it as a new instance.
+        try:
+            os.makedirs(SESS_DIR, exist_ok=True)
+            with open(os.path.join(SESS_DIR, "suppress"), "w") as f:
+                f.write(hashlib.md5(data).hexdigest())
+        except OSError:
+            pass
+        if mime == "text/plain":
+            subprocess.run(["wl-copy"], input=data)
+        else:
+            subprocess.run(["wl-copy", "--type", mime], input=data)
+
+    def _copy_entry(self, entry, base_dir):
+        self._copy_data(entry, base_dir)
+        self._close()
+
+    def _on_row_activate(self, entry, base_dir):
+        # Row click = copy to clipboard (all kinds); full-size preview is
+        # the 🔍 button on image rows.
+        self._copy_entry(entry, base_dir)
+
+    def _on_radio(self, btn, entry, base_dir):
+        if getattr(self, "_building", False):
+            return
+        if btn.get_active():
+            self._copy_entry(entry, base_dir)
+
+    def _clipboard_hash(self):
+        try:
+            r = subprocess.run(["wl-paste", "--list-types"],
+                               capture_output=True, timeout=2)
+            types = r.stdout.decode(errors="ignore").splitlines() if r else []
+            for mime in ("image/gif", "image/png", "text/plain"):
+                if mime in types:
+                    r = subprocess.run(["wl-paste", "--type", mime],
+                                       capture_output=True, timeout=2)
+                    if r.returncode == 0 and r.stdout:
+                        return hashlib.md5(r.stdout).hexdigest()
+        except Exception:
+            pass
+        return None
+
+    def _open_preview(self, entry, base_dir):
+        path = os.path.join(base_dir, entry.get("file", ""))
+        self.win.destroy()  # panel closes; Gtk.main() keeps running
+
+        win = Gtk.Window()
+        GtkLayerShell.init_for_window(win)
+        GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+                     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(win, edge, True)
+        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
+                     GtkLayerShell.KeyboardMode.ON_DEMAND)
+        GtkLayerShell.set_keyboard_mode(win, kb)
+
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+          window { background-color: transparent; }
+          box.preview-frame { background-color: rgba(16,16,16,0.96);
+                              border: 2px solid #A74F5A; border-radius: 12px;
+                              padding: 10px; }
+          button { background-color: #1c1c1c; color: #dedede;
+                   border-radius: 8px; padding: 6px 12px; font-size: 13px; }
+          button:hover { background-color: #A74F5A; color: #ffffff; }
+          label.info { color: #CD7A86; font-size: 12px; }
+        """)
+        win.get_style_context().add_provider(
+            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        overlay = Gtk.Overlay()
+        bg = Gtk.EventBox()
+        bg.connect("button-press-event", lambda _e, _ev: self._close_preview())
+        overlay.add(bg)
+
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        frame.get_style_context().add_class("preview-frame")
+        frame.set_halign(Gtk.Align.CENTER)
+        frame.set_valign(Gtk.Align.CENTER)
+
+        dims = ""
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(path)
+            iw, ih = pb.get_width(), pb.get_height()
+            dims = f"{iw}×{ih}"
+            scale = min(1.0, 1400 / max(iw, 1), 820 / max(ih, 1))
+            tw, th = max(1, int(iw * scale)), max(1, int(ih * scale))
+            if entry.get("kind") == "gif":
+                anim = GdkPixbuf.PixbufAnimation.new_from_file(path)
+                try:
+                    anim = anim.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
+                except Exception:
+                    pass
+                img = Gtk.Image.new_from_animation(anim)
+            else:
+                img = Gtk.Image.new_from_pixbuf(
+                    pb.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR))
+        except Exception:
+            img = Gtk.Image.new_from_file(path)
+        frame.pack_start(img, False, False, 0)
+        img.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        img.connect("button-press-event",
+                    lambda _w, _e: (self._copy_data(entry, base_dir),
+                                    self._close_preview()))
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        info = Gtk.Label(label=f"{entry.get('kind', '').upper()} {dims}")
+        info.get_style_context().add_class("info")
+        bar.pack_start(info, False, False, 0)
+        copy_btn = Gtk.Button(label="📋 Copy")
+        copy_btn.connect("clicked",
+                         lambda _b: (self._copy_data(entry, base_dir),
+                                     self._close_preview()))
+        bar.pack_start(copy_btn, False, False, 0)
+        self._preview_pin_btn = Gtk.Button()
+        self._preview_pin_btn.connect(
+            "clicked",
+            lambda _b: self._preview_toggle_pin(entry, base_dir))
+        bar.pack_start(self._preview_pin_btn, False, False, 0)
+        close_btn = Gtk.Button(label="✖ Close")
+        close_btn.connect("clicked", lambda _b: self._close_preview())
+        bar.pack_start(close_btn, False, False, 0)
+        for w in (copy_btn, self._preview_pin_btn, close_btn):
+            w.set_can_focus(False)
+        frame.pack_start(bar, False, False, 0)
+        overlay.add_overlay(frame)
+        win.add(overlay)
+        win.connect("key-press-event",
+                    lambda _w, e: self._close_preview()
+                    if e.keyval == Gdk.KEY_Escape else None)
+        self._preview_win = win
+        self._preview_closed = False
+        self._preview_update_pin_btn(entry, base_dir)
+        win.show_all()
+
+    def _preview_update_pin_btn(self, entry, base_dir):
+        h = entry_hash(entry, base_dir)
+        pinned = any(p.get("hash") == h for p in self.pins)
+        self._preview_pin_btn.set_label("📌 Pinned" if pinned else "📍 Pin")
+
+    def _preview_toggle_pin(self, entry, base_dir):
+        # Like _unpin but without rebuilding the (destroyed) panel.
+        h = entry_hash(entry, base_dir)
+        for i, p in enumerate(self.pins):
+            if p.get("hash") == h:
+                pin = self.pins.pop(i)
+                if pin.get("file"):
+                    try:
+                        os.unlink(os.path.join(PIN_IMGS, pin["file"]))
+                    except OSError:
+                        pass
+                save_pins(self.pins)
+                break
+        else:
+            self._pin_from(entry, base_dir)
+        self._preview_update_pin_btn(entry, base_dir)
+
+    def _close_preview(self):
+        if getattr(self, "_preview_closed", True):
+            return
+        self._preview_closed = True
+        try:
+            self._preview_win.destroy()
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+    def _close(self):
+        try:
+            self.catch_win.destroy()
+        except Exception:
+            pass
+        self.win.destroy()
+        Gtk.main_quit()
+
+    def _on_key(self, _w, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self._close()
+        return True
+
+    def _draw_panel_bg(self, widget, cr):
+        alloc = widget.get_allocation()
+        x, y, w, h = 1, 1, alloc.width - 2, alloc.height - 2
+        r = 12
+        cr.move_to(x + r, y)
+        cr.line_to(x + w - r, y)
+        cr.arc(x + w - r, y + r, r, -1.5708, 0)
+        cr.line_to(x + w, y + h - r)
+        cr.arc(x + w - r, y + h - r, r, 0, 1.5708)
+        cr.line_to(x + r, y + h)
+        cr.arc(x + r, y + h - r, r, 1.5708, 3.1416)
+        cr.line_to(x, y + r)
+        cr.arc(x + r, y + r, r, 3.1416, 4.7124)
+        cr.close_path()
+        cr.set_source_rgba(16 / 255, 16 / 255, 16 / 255, 1.0)
+        cr.fill_preserve()
+        cr.set_source_rgb(167 / 255, 74 / 255, 90 / 255)
+        cr.set_line_width(2)
+        cr.stroke()
+        return False
+
+    # ---------- rows ----------
+    def _make_row(self, entry, base_dir, pinned, pin_index=None):
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ev = Gtk.EventBox()
+        ev.get_style_context().add_class("row")
+
+        if entry.get("kind") == "text":
+            text = " ".join(entry.get("text", "").split())
+            lbl = Gtk.Label(label=text[:120] + ("…" if len(text) > 120 else ""))
+            lbl.set_xalign(0)
+            lbl.set_line_wrap(True)
+            lbl.set_line_wrap_mode(Pango.WrapMode.CHAR)
+            lbl.set_max_width_chars(48)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.get_style_context().add_class("item")
+            row_box.pack_start(lbl, True, True, 0)
+        else:
+            path = os.path.join(base_dir, entry.get("file", ""))
+            pb, dims = thumb_pixbuf(path)
+            if pb is not None:
+                img = Gtk.Image.new_from_pixbuf(pb)
+                row_box.pack_start(img, False, False, 0)
+                dims_txt = f"{dims[0]}×{dims[1]}" if dims else ""
+            else:
+                dims_txt = ""
+            lbl = Gtk.Label(label=f"{entry.get('kind', 'image').upper()} {dims_txt}")
+            lbl.set_xalign(0)
+            lbl.get_style_context().add_class("item")
+            row_box.pack_start(lbl, True, True, 0)
+
+        ev.add(row_box)
+        ev.connect("button-press-event",
+                   lambda _e, _ev, en=entry, bd=base_dir: self._on_row_activate(en, bd))
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        active = bool(getattr(self, "_current_hash", None)) and \
+            entry_hash(entry, base_dir) == self._current_hash
+        glyph = Gtk.Label(label="●" if active else "○")
+        glyph.get_style_context().add_class(
+            "radio-on" if active else "radio-off")
+        outer.pack_start(glyph, False, False, 0)
+        outer.pack_start(ev, True, True, 0)
+        if entry.get("kind") in ("png", "gif"):
+            prev_btn = Gtk.Button(label="🔍")
+            prev_btn.set_tooltip_text("Full-size preview")
+            prev_btn.set_can_focus(False)
+            prev_btn.connect(
+                "clicked",
+                lambda _b, en=entry, bd=base_dir: self._open_preview(en, bd))
+            outer.pack_start(prev_btn, False, False, 0)
+        is_pinned = pinned or any(
+            p.get("hash") == entry_hash(entry, base_dir) for p in self.pins)
+        pin_btn = Gtk.Button(label="📌" if is_pinned else "📍")
+        pin_btn.set_tooltip_text("Unpin" if is_pinned else "Pin (kept permanently)")
+        if is_pinned and pin_index is not None:
+            pin_btn.connect("clicked", lambda _b, i=pin_index: self._unpin(i))
+        elif not is_pinned:
+            pin_btn.connect(
+                "clicked",
+                lambda _b, en=entry, bd=base_dir: (self._pin_from(en, bd), self._rebuild()))
+        outer.pack_start(pin_btn, False, False, 0)
+        del_btn = Gtk.Button(label="✖")
+        del_btn.set_can_focus(False)
+        if pinned:
+            del_btn.set_tooltip_text("Remove pin")
+            del_btn.connect("clicked", lambda _b, i=pin_index: self._unpin(i))
+        else:
+            del_btn.set_tooltip_text("Delete this copy from history")
+            del_btn.connect(
+                "clicked",
+                lambda _b, en=entry, bd=base_dir: self._delete_session_entry(en, bd))
+        outer.pack_start(del_btn, False, False, 0)
+        return outer
+
+    def _section_label(self, text):
+        lbl = Gtk.Label(label=text)
+        lbl.set_xalign(0)
+        lbl.get_style_context().add_class("section")
+        return lbl
+
+    def _rebuild(self):
+        self._building = True
+        self._current_hash = self._clipboard_hash()
+        for child in list(self.content.get_children()):
+            self.content.remove(child)
+        self.private_btn.set_label(
+            f"🕵 Private: {'ON' if self._is_private() else 'OFF'}")
+
+        if self.pins:
+            for i, pin in enumerate(self.pins):
+                self.content.pack_start(
+                    self._make_row(pin, PIN_IMGS, True, i), False, False, 0)
+            sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+            sep.set_size_request(-1, 2)
+            self.content.pack_start(sep, False, False, 0)
+        session = load_session()
+        pinned_hashes = {p.get("hash") for p in self.pins}
+        shown = 0
+        for entry in reversed(session):
+            if shown >= 30:
+                break
+            if entry_hash(entry, SESS_IMGS) in pinned_hashes:
+                continue
+            self.content.pack_start(
+                self._make_row(entry, SESS_IMGS, False), False, False, 0)
+            shown += 1
+        if shown == 0:
+            lbl = Gtk.Label(label="No copies recorded this session"
+                            + (" (private mode on)" if self._is_private() else ""))
+            lbl.set_xalign(0)
+            lbl.get_style_context().add_class("empty")
+            self.content.pack_start(lbl, False, False, 0)
+        self.content.show_all()
+        self._building = False
+
+    def run(self):
+        self.catch_win.show_all()
+        self.win.show_all()
+        Gtk.main()
+
+
+def main():
+    lock_fd = acquire_or_toggle()
+    try:
+        if "--preview-test" in sys.argv:
+            w = Widget()
+            w.win.destroy()
+            candidates = [(p, PIN_IMGS) for p in w.pins if p.get("kind") != "text"]
+            candidates += [(s, SESS_IMGS) for s in reversed(load_session())
+                           if s.get("kind") != "text"]
+            if candidates:
+                entry, base = candidates[0]
+                w._open_preview(entry, base)
+                Gtk.main()
+            return 0
+        Widget().run()
+    finally:
+        try:
+            if int(open(PID_PATH).read().strip()) == os.getpid():
+                os.unlink(PID_PATH)
+        except Exception:
+            pass
+        os.close(lock_fd)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Session clipboard recorder for clipboard-widget.
+
+Invoked by wl-paste --watch (one watcher per type: text/png/gif).
+Reads stdin, appends to the persistent session cache in
+~/.cache/clipboard-widget/ (5 MB cap, oldest pruned first) unless
+private mode is on. The pins store is separate and never touched here.
+Updates are serialized with an flock and written atomically, so
+near-simultaneous text+image copies can't lose each other's entries.
+Duplicate content is deduped GNOME-style: the older entry is removed
+and the new copy becomes the newest (widget-initiated copies are
+suppress-marked and never recorded at all).
+"""
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import traceback
+
+kind = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CLIP_KIND", "text")
+run = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+base = os.path.join(os.environ.get("XDG_CACHE_HOME",
+                                   os.path.expanduser("~/.cache")),
+                    "clipboard-widget")
+img_dir = os.path.join(base, "images")
+sess = os.path.join(base, "session.jsonl")
+lock_path = os.path.join(base, "session.lock")
+
+
+def main():
+    if os.path.exists(os.path.join(base, "private")):
+        return
+    data = sys.stdin.buffer.read()
+    if not data:
+        return
+    h = hashlib.md5(data).hexdigest()
+
+    os.makedirs(img_dir, exist_ok=True)
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        # Widget-initiated copy? Consume the one-shot suppress marker.
+        supp = os.path.join(base, "suppress")
+        if os.path.exists(supp):
+            try:
+                recorded = open(supp).read().strip()
+            except Exception:
+                recorded = ""
+            try:
+                os.unlink(supp)
+            except OSError:
+                pass
+            if recorded == h:
+                return
+
+        entries = []
+        if os.path.exists(sess):
+            try:
+                with open(sess) as f:
+                    entries = [json.loads(line) for line in f if line.strip()]
+            except Exception:
+                entries = []
+
+        # Dedupe: drop any older copy of the same content (move-to-top).
+        entries = [e for e in entries if e.get("hash") != h]
+
+        if kind == "text":
+            entry = {"kind": "text", "text": data.decode("utf-8", "replace"), "hash": h}
+        else:
+            ext = "gif" if kind == "gif" else "png"
+            fname = f"{h}.{ext}"
+            with open(os.path.join(img_dir, fname), "wb") as f:
+                f.write(data)
+            entry = {"kind": kind, "file": fname, "hash": h}
+
+        entries.append(entry)
+        entries = entries[-100:]
+
+        # Persistent session cache cap: 5 MB total (jsonl + images).
+        # Oldest entries are pruned first; the pins store is separate
+        # and never touched here.
+        def entries_size(ents):
+            total = sum(len((json.dumps(e) + "\n").encode()) for e in ents)
+            for e in ents:
+                if e.get("file"):
+                    p = os.path.join(img_dir, e["file"])
+                    if os.path.exists(p):
+                        total += os.path.getsize(p)
+            return total
+
+        while entries and entries_size(entries) > 5 * 1024 * 1024:
+            entries.pop(0)
+
+        tmp = sess + ".tmp"
+        with open(tmp, "w") as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+        os.replace(tmp, sess)
+
+        keep = {e["file"] for e in entries if e.get("file")}
+        for fn in os.listdir(img_dir):
+            if fn not in keep:
+                try:
+                    os.unlink(os.path.join(img_dir, fn))
+                except OSError:
+                    pass
+    finally:
+        os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        try:
+            os.makedirs(base, exist_ok=True)
+            with open(os.path.join(base, "add-error.log"), "a") as f:
+                traceback.print_exc(file=f)
+        except Exception:
+            pass
+        raise

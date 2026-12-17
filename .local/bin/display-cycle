@@ -1,0 +1,5 @@
+#!/bin/sh
+# display-cycle — Super+p / XF86Display (GNOME monitor switching replacement)
+# Single-display default: re-apply preferred mode on the internal panel.
+# Edit profiles when docked, or manage with kanshi (see plan section 8.3).
+wlr-randr --output eDP-1 --on --preferred

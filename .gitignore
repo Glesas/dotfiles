@@ -1,0 +1,17 @@
+# Generated / machine-local state — never commit.
+.cache/
+__pycache__/
+*.pyc
+*.log
+*.bak-*
+tmp/
+
+# Personal clipboard / secrets (belt & braces; these live outside the
+# repo tree, but never let a stray copy in either). Anchored paths
+# only — a bare *clipboard-widget* glob would also match the
+# legitimate .local/bin/clipboard-widget script!
+.cache/clipboard-widget/
+.local/share/clipboard-widget/
+*clipboard-pins-export*
+*backup-dconf*
+*secret*

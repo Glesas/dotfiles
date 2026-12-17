@@ -1,0 +1,52 @@
+#!/bin/sh
+# record-gif — Ctrl+Print toggles region recording to an animated GIF.
+# Uses wf-recorder (direct screencopy, no portal prompt) + ffmpeg palette pass.
+set -u
+
+run="${XDG_RUNTIME_DIR:-/tmp}"
+pidfile="$run/record-gif.pid"
+mp4="$run/record-gif.mp4"
+pal="$run/record-gif-pal.png"
+dir="$HOME/Pictures/Screenshots"
+mkdir -p "$dir"
+
+if [ -f "$pidfile" ]; then
+  pid=$(cat "$pidfile")
+  kill -INT "$pid" 2>/dev/null || true
+  # give wf-recorder a moment to finalize the mp4
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.3
+  done
+  rm -f "$pidfile" "$run/record-gif.region"
+  # Braindead-simple: render the GIF in RAM (/tmp is tmpfs), archive a copy
+  # on disk, and put a *file copy* on the clipboard (uri-list only, no image
+  # data at all) — Nautilus then copies the actual .gif file instead of
+  # converting a pasted image to PNG.
+  gif="/tmp/clip-$(date +%F-%H%M%S).gif"
+  if ffmpeg -y -loglevel error -i "$mp4" -vf "fps=15,scale=640:-1:flags=lanczos,palettegen" "$pal" \
+     && ffmpeg -y -loglevel error -i "$mp4" -i "$pal" \
+        -filter_complex "fps=15,scale=640:-1:flags=lanczos[x];[x][1:v]paletteuse" "$gif"; then
+    cp "$gif" "$dir/" 2>/dev/null || true
+    uri=$(printf 'file://%s\r' "$gif")
+    for _ in 1 2 3; do
+      printf '%s' "$uri" | wl-copy --type text/uri-list 2>/dev/null || true
+      sleep 0.4
+      types=$(wl-paste --list-types 2>/dev/null)
+      case "$types" in
+        *text/uri-list*) break ;;
+      esac
+    done
+    notify-send "GIF saved" "$gif (clipboard: file copy — paste in Nautilus copies the .gif)" 2>/dev/null || true
+  else
+    notify-send "GIF failed" "wf-recorder output kept at $mp4" 2>/dev/null || true
+  fi
+  rm -f "$mp4" "$pal"
+  exit 0
+fi
+
+region=$(slurp 2>/dev/null) || exit 0
+printf '%s' "$region" > "$run/record-gif.region"
+wf-recorder -g "$region" -f "$mp4" >/dev/null 2>&1 &
+echo $! > "$pidfile"
+notify-send "Recording GIF" "Press Ctrl+Print again to stop" 2>/dev/null || true

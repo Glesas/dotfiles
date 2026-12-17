@@ -1,0 +1,25 @@
+#!/bin/sh
+# power-menu — session/power actions via fuzzel (Super+s, Ctrl+Alt+Del, XF86PowerOff)
+choice=$(printf '%s\n' \
+  "Lock" \
+  "Suspend" \
+  "Exit labwc" \
+  "Reboot" \
+  "Shutdown" \
+  "Audio settings" \
+  "Bluetooth settings" \
+  "Network settings" \
+  "GNOME Settings" \
+| fuzzel --dmenu --prompt='Power: ')
+
+case "$choice" in
+  "Lock") swaylock -f ;;
+  "Suspend") loginctl suspend ;;
+  "Exit labwc") labwc -e ;;
+  "Reboot") loginctl reboot ;;
+  "Shutdown") loginctl poweroff ;;
+  "Audio settings") pavucontrol ;;
+  "Bluetooth settings") blueman-manager ;;
+  "Network settings") nm-connection-editor ;;
+  "GNOME Settings") gnome-control-center ;;
+esac

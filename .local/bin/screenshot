@@ -1,0 +1,147 @@
+#!/bin/sh
+# screenshot [tool|area|area-fresh|full|window] [delay-seconds]
+# "tool" = unified overlay (screenshot-tool): visual selection first,
+# Image/GIF toggle + Capture button inside it. Direct modes remain for keys:
+#   area       show last region (slurp -r), click to capture
+#   area-fresh drag a new selection (saved as last region)
+# Annotation via satty/swappy when installed; result saved + on clipboard.
+set -u
+
+mode="${1:-area}"
+delay="${2:-0}"
+case "$delay" in *[!0-9]*) delay=0 ;; esac
+
+# Single-instance lock: spamming Print must not stack tool/editor instances.
+lockfile="${XDG_RUNTIME_DIR:-/tmp}/screenshot.lock"
+exec 9>"$lockfile"
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || exit 0
+fi
+
+dir="$HOME/Pictures/Screenshots"
+mkdir -p "$dir"
+state_dir="${XDG_CACHE_HOME:-$HOME/.cache}/screenshot"
+mkdir -p "$state_dir"
+region_file="$state_dir/last-region"
+run_dir="${XDG_RUNTIME_DIR:-/tmp}"
+
+file="$dir/$(date +%F-%H%M%S).png"
+tmp=$(mktemp /tmp/screenshot-XXXXXX.png)
+trap 'rm -f "$tmp"' EXIT
+
+save_region() { printf '%s' "$1" > "$region_file"; }
+
+if [ "$mode" = tool ]; then
+  out=$(/home/glesas/.local/bin/screenshot-tool) || exit 0
+  [ -n "$out" ] || exit 0
+  tmode=${out%% *}
+  rest=${out#* }
+  xy=${rest%% *}
+  rest2=${rest#* }
+  wh=${rest2%% *}
+  frame=${rest2#* }
+  [ "$frame" = "$rest2" ] && frame=""
+  region="$xy $wh"
+  case "$tmode" in
+    image)
+      sleep 0.2
+      if [ -n "$frame" ] && [ -f "$frame" ]; then
+        xy=${region%% *}; wh=${region##* }
+        ffmpeg -y -loglevel error -i "$frame" \
+          -vf "crop=${wh%%x*}:${wh##*x}:${xy%%,*}:${xy##*,}" "$tmp" \
+          || grim -g "$region" "$tmp" || exit 1
+        rm -f "$frame"
+      else
+        grim -g "$region" "$tmp" || exit 1
+      fi
+      save_region "$region"
+      ;;
+    gif-start)
+      sleep 0.2
+      printf '%s' "$region" > "$run_dir/record-gif.region"
+      wf-recorder -g "$region" -f "$run_dir/record-gif.mp4" 9>&- >/dev/null 2>&1 &
+      echo $! > "$run_dir/record-gif.pid"
+      notify-send "Recording GIF" "Press Print and hit Stop GIF, or Ctrl+Print" 2>/dev/null || true
+      exit 0
+      ;;
+    gif-stop)
+      exec /home/glesas/.local/bin/record-gif
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+else
+  case "$mode" in
+    full)
+      sleep "$delay"
+      grim "$tmp" || exit 1
+      ;;
+    area)
+      if [ -f "$region_file" ]; then
+        last=$(cat "$region_file")
+        region=$(printf '%s\n' "$last" | slurp -r -d -b '#10101080' -c '#CD7A86ff' -w 3 2>/dev/null) || exit 0
+      else
+        region=$(slurp 2>/dev/null) || exit 0
+        save_region "$region"
+      fi
+      sleep "$delay"
+      grim -g "$region" "$tmp" || exit 1
+      ;;
+    area-fresh)
+      region=$(slurp 2>/dev/null) || exit 0
+      save_region "$region"
+      sleep "$delay"
+      grim -g "$region" "$tmp" || exit 1
+      ;;
+    window)
+      if command -v wlrctl >/dev/null 2>&1; then
+        sleep "$delay"
+        grim -g "$(wlrctl window geometry)" "$tmp" || exit 1
+      else
+        region=$(slurp 2>/dev/null) || exit 0
+        save_region "$region"
+        sleep "$delay"
+        grim -g "$region" "$tmp" || exit 1
+      fi
+      ;;
+    *)
+      echo "Usage: screenshot [tool|area|area-fresh|full|window] [delay-seconds]" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+# Editor handoff: the final image MUST land on the clipboard as image/png
+# no matter how the editor was closed (copy / save / just close the window).
+png_hash() {
+  if timeout 2 wl-paste --list-types 2>/dev/null | grep -qx 'image/png'; then
+    timeout 2 wl-paste --type image/png 2>/dev/null | md5sum | awk '{print $1}'
+  fi
+}
+hash_before=$(png_hash)
+
+if command -v satty >/dev/null 2>&1; then
+  satty --filename "$tmp" --output-filename "$file" 9>&- >/dev/null 2>&1 || true
+elif command -v swappy >/dev/null 2>&1; then
+  swappy -f "$tmp" 9>&- >/dev/null 2>&1 || true
+else
+  cp "$tmp" "$file"
+fi
+
+if [ -f "$file" ]; then
+  wl-copy < "$file" 9>&- 2>/dev/null || true
+  notify-send "Screenshot saved" "$file (also on clipboard)" 2>/dev/null || true
+else
+  hash_after=$(png_hash)
+  if [ -n "$hash_after" ] && [ "$hash_after" != "$hash_before" ]; then
+    # Editor copied its edited image: archive exactly those bytes.
+    timeout 2 wl-paste --type image/png > "$file" 2>/dev/null || cp "$tmp" "$file"
+    notify-send "Screenshot saved" "$file (edited, on clipboard)" 2>/dev/null || true
+  else
+    # Editor closed without copy/save: fall back to the raw capture.
+    cp "$tmp" "$file"
+    wl-copy < "$file" 9>&- 2>/dev/null || true
+    notify-send "Screenshot saved" "$file (also on clipboard)" 2>/dev/null || true
+  fi
+fi
