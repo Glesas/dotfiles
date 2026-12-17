@@ -1,4 +1,5 @@
 # Dotfiles — labwc desktop (ThinkPad T480s, Void Linux)
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/2ef208d5-75f3-4357-a6b1-980f5cde3701" />
 
 This repo is the source of truth for the labwc environment that replaced
 GNOME: compositor/bar configs, theme templates, and every custom
