@@ -1,5 +1,8 @@
-# Dotfiles — labwc desktop (ThinkPad T480s, Void Linux)
+# Dotfiles — labwc desktop (ThinkPad T480s, Void Linux), made by AI, absolutely vibe coded.
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/2ef208d5-75f3-4357-a6b1-980f5cde3701" />
+<img width="579" height="820" alt="image" src="https://github.com/user-attachments/assets/0b8dcbdb-ac39-4295-a109-397fe3308270" />
+<img width="579" height="820" alt="image" src="https://github.com/user-attachments/assets/38236098-203c-4bed-bf73-96600219ab89" />
+<img width="903" height="796" alt="image" src="https://github.com/user-attachments/assets/57e1e0ef-f962-43e6-bc92-33b58f10da68" />
 
 This repo is the source of truth for the labwc environment that replaced
 GNOME: compositor/bar configs, theme templates, and every custom
