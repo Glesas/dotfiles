@@ -1,6 +1,7 @@
 #!/bin/sh
 # labwc autostart — runs once per session (see plan section 10.3)
-# Steam is intentionally NOT autostarted (battery/RAM); launch manually.
+# Steam autostarted; rc.xml window rule (*steam* -> SendToDesktop
+# to="2" follow="no") places it on workspace 2 without switching.
 
 swaybg -i ~/.config/background -m fill &
 # NB: explicit -c/-s — /etc/xdg/waybar/config.jsonc (Void's shipped sway-oriented
@@ -30,6 +31,11 @@ swayidle -w \
 # Hot corner: CURSOR into the screen bottom-right corner creates a
 # WTMB-style PiP thumbnail (hotcorner-pip layer surface -> pip-toggle).
 ~/.local/bin/hotcorner-pip &
+
+# Top-left hot corner: CURSOR into the corner opens the clickable
+# window list (hotcorner-windows -> window-list fuzzel dmenu ->
+# wlrctl toplevel activate). Sits over Waybar's extreme top-left.
+~/.local/bin/hotcorner-windows &
 
 # Idle inhibitor (GNOME playback-inhibition equivalent): while media
 # is playing (MPRIS) or the screen content keeps changing (topbar
@@ -61,3 +67,6 @@ nm-applet &
 
 # GPU Screen Recorder tray/UI (was ~/.config/autostart/gpu-screen-recorder.desktop)
 gsr-ui launch-hide-announce &
+
+# Steam (window rule in rc.xml sends it to workspace 2, no focus switch)
+steam &

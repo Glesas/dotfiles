@@ -102,6 +102,7 @@ PIDFILE = os.path.join(PIP_DIR, "{}.pid".format(PIP_ID))
 LOCKPATH = os.path.join(PIP_DIR, "{}.lock".format(PIP_ID))
 FIFO = os.path.join(PIP_DIR, "{}.nut".format(PIP_ID))  # nut: rawvideo-capable
 CHOOSER_FLAG = os.path.join(PIP_DIR, "chooser-focused")
+CHOOSER_PICK = os.path.join(PIP_DIR, "chooser-pick")
 REGION = os.environ.get("PIP_REGION", "")
 FOCUSED = os.environ.get("PIP_FOCUSED", "1") not in ("0", "")
 GEOM_FILE = os.path.join(
@@ -164,8 +165,15 @@ class PipWindow(Gtk.Application):
         self.stats_id = None
         self.pump_scheduled = False
         self.gst_err_rebuilds = 0
+        self.src_title = None        # title captured at first Start
+        self.pick_override = False   # we wrote CHOOSER_PICK for a restart
         self.gen_frames = 0            # samples on current pipeline
         self.last_rx_at = 0.0          # monotonic time of last sample
+        self.distinct_gen = 0          # distinct frames rendered this gen
+        self.last_distinct_at = 0.0    # monotonic time of last new frame
+        self.portal_restarts = 0       # session restarts since recovery
+        self.last_restart_at = 0.0
+        self.restart_backoff = 30.0    # grows when restarts don't heal
         self.last_watchdog_at = 0.0
         self.wf = None
         self.ff = None
@@ -758,6 +766,79 @@ class PipWindow(Gtk.Application):
                 out[k] = GLib.Variant("s", str(v))
         return out
 
+    def _active_window_title(self):
+        """Title of the currently active toplevel (wlrctl), or None."""
+        try:
+            out = subprocess.run(["wlrctl", "toplevel", "list"],
+                                 capture_output=True, text=True,
+                                 timeout=3).stdout
+        except Exception:
+            return None
+        for line in out.splitlines():
+            if ": " not in line:
+                continue
+            app, title = line.split(": ", 1)
+            try:
+                r = subprocess.run(
+                    ["wlrctl", "toplevel", "find", "app_id:" + app,
+                     "title:" + title, "state:active"],
+                    capture_output=True, timeout=2)
+            except Exception:
+                continue
+            if r.returncode == 0:
+                return title
+        return None
+
+    def _close_portal_session(self):
+        if self.portal_session and self.portal_conn:
+            try:
+                self.portal_conn.call(
+                    "org.freedesktop.portal.Desktop", self.portal_session,
+                    "org.freedesktop.portal.Session", "Close",
+                    GLib.Variant("(a{sv})", ({},)), None,
+                    Gio.DBusCallFlags.NO_AUTO_START, -1, None, None, None)
+            except Exception:
+                pass
+        self.portal_session = None
+
+    def _recover_stream(self):
+        """Recover a stalled stream. A fresh portal SESSION (new
+        node subscription) is what actually unsticks the duplicate-
+        frame stall (in-process pipeline rebuilds on the same node
+        do not); re-pick the ORIGINAL window by its captured title
+        via the chooser-pick override so the source cannot silently
+        switch to whatever happens to be focused at restart time.
+        Falls back to a plain pipeline rebuild without a title."""
+        if self.stop.is_set() or self.gst_node is None:
+            return
+        if FOCUSED and self.src_title:
+            now = time.monotonic()
+            if now - self.last_restart_at < self.restart_backoff:
+                return  # defer: previous restart(s) did not heal it
+            self.last_restart_at = now
+            self.portal_restarts += 1
+            if self.distinct_gen < 10:
+                # this restart is a shot in the dark (dup-flow or
+                # never-got-going stream): back off for the next one
+                self.restart_backoff = min(300.0,
+                                           self.restart_backoff * 2)
+            log("portal restart #{}: new session for {!r}".format(
+                self.portal_restarts, self.src_title[:40]))
+            self._stop_gst()
+            self.gst_node = None
+            self._close_portal_session()
+            self.start_attempts = 0
+            try:
+                os.makedirs(PIP_DIR, exist_ok=True)
+                with open(CHOOSER_PICK, "w") as f:
+                    f.write(self.src_title)
+                self.pick_override = True
+            except Exception:
+                pass
+            self._start_portal()
+        else:
+            self._build_gst(None)
+
     def _start_portal(self):
         try:
             self.portal_conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -769,6 +850,8 @@ class PipWindow(Gtk.Application):
             # pip-chooser auto-selects the focused window while this
             # flag exists (pid + freshness checked there).
             self._set_chooser_flag(True)
+            if self.src_title is None:
+                self.src_title = self._active_window_title()
         self._portal_call(
             "CreateSession",
             {"handle_token": self._token(),
@@ -850,6 +933,12 @@ class PipWindow(Gtk.Application):
 
     def _on_started(self, params):
         self._set_chooser_flag(False)
+        if self.pick_override:
+            self.pick_override = False
+            try:
+                os.unlink(CHOOSER_PICK)
+            except OSError:
+                pass
         code, results = params
         if code != 0:
             log("Start response", code, "(chooser cancelled?)")
@@ -974,7 +1063,8 @@ class PipWindow(Gtk.Application):
         self.gst_pipe = pipe
         self.gst_target = target
         self.gen_frames = 0
-        self.last_rx_at = time.monotonic()
+        self.distinct_gen = 0
+        self.last_rx_at = self.last_distinct_at = time.monotonic()
         log("gst start native")
         pipe.set_state(Gst.State.PLAYING)
 
@@ -1050,6 +1140,30 @@ class PipWindow(Gtk.Application):
         if self.stop.is_set() or self.gst_pipe is None:
             return True
         now = time.monotonic()
+        # Duplicate-frame stall: frames keep arriving (rx healthy)
+        # but all byte-identical, so the picture freezes. Observed
+        # on Zen: distinct tx decays 44->22->14->4->0 per 2 s within
+        # ~15 s of a fresh start while rx stays ~55/2 s. A rebuild
+        # renegotiates the subscription and distinct frames resume.
+        distinct_silent = now - self.last_distinct_at
+        if distinct_silent >= 2.5 and self.distinct_gen >= 10:
+            log("watchdog: no DISTINCT frame for {:.1f}s "
+                "(distinct_gen={}) -> recover".format(distinct_silent,
+                                                      self.distinct_gen))
+            self.last_watchdog_at = now
+            self._recover_stream()
+            return True
+        # Paused-then-resumed stuck case: stream flowing (many rx)
+        # but nothing distinct for 10 s on a pipeline that never got
+        # going — rebuild at most once per 30 s (static windows that
+        # send few frames are excluded by the gen_frames floor).
+        if (distinct_silent >= 10.0 and self.gen_frames >= 50
+                and now - self.last_watchdog_at >= 30.0):
+            log("watchdog: dup-flow stall {:.1f}s (gen_frames={}) "
+                "-> recover".format(distinct_silent, self.gen_frames))
+            self.last_watchdog_at = now
+            self._recover_stream()
+            return True
         silent = now - self.last_rx_at
         if silent >= 3.0 and self.gen_frames >= 1:
             active = self.gen_frames >= 20
@@ -1109,6 +1223,11 @@ class PipWindow(Gtk.Application):
                 self.last_key = key
                 self.image.set_from_pixbuf(pix)
                 self.tx_frames += 1
+                self.distinct_gen += 1
+                self.last_distinct_at = time.monotonic()
+                if self.distinct_gen == 50:
+                    self.portal_restarts = 0
+                    self.restart_backoff = 30.0
                 if not self.src_w:
                     # no portal size property: learn the aspect from
                     # the first frame, then settle the default size
@@ -1145,15 +1264,13 @@ class PipWindow(Gtk.Application):
         except Exception:
             pass
         self._save_now()
-        if self.portal_session and self.portal_conn:
+        if self.pick_override:
+            self.pick_override = False
             try:
-                self.portal_conn.call(
-                    "org.freedesktop.portal.Desktop", self.portal_session,
-                    "org.freedesktop.portal.Session", "Close",
-                    GLib.Variant("(a{sv})", ({},)), None,
-                    Gio.DBusCallFlags.NO_AUTO_START, -1, None, None, None)
-            except Exception:
+                os.unlink(CHOOSER_PICK)
+            except OSError:
                 pass
+        self._close_portal_session()
         self.gst_node = None
         self._stop_gst()
         for proc, sig in ((self.wf, signal.SIGINT),

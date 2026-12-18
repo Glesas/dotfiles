@@ -70,6 +70,8 @@ Configs:
 ~/.local/bin/launcher             app-drawer wrapper: temporary overlay Waybar + fuzzel (Super binds in rc.xml)
 ~/.local/bin/mouse45              evdev Mouse4/Mouse5 injector for 3-finger back/forward gestures
 ~/.local/bin/hotcorner-pip        bottom-right touchpad hot corner -> focused-window PiP toggle (autostarted daemon)
+~/.local/bin/hotcorner-windows    top-left cursor hot corner -> window switcher (autostarted daemon)
+~/.local/bin/window-list          clickable toplevel list (fuzzel dmenu) -> wlrctl activate
 ~/.local/bin/pip-toggle           create/remove WTMB-style PiP thumbnails (focused window / --select-window picker / --all-off / --select region)
 ~/.local/bin/pip-window           dedicated PiP thumbnail (portal WINDOW capture -> GStreamer -> Gtk layer-shell; drag/scroll/hover-preview)
 ~/.local/bin/pip-chooser          portal-wlr dmenu chooser: returns the focused window (wlrctl state:active) while pip-window asks for it, else fuzzel
@@ -157,7 +159,7 @@ sudo xbps-remove -o   # review orphans first; this also drops the qt6 stack ONLY
 
 # 2. Delete configs/scripts/themes created for labwc:
 rm -rf ~/.config/labwc ~/.config/waybar ~/.config/mako ~/.config/copyq ~/.config/fuzzel ~/.config/xdg-desktop-portal-wlr ~/.config/libinput-gestures.conf ~/.config/xdg-desktop-portal/labwc-portals.conf ~/.config/wal/templates/labwc-themerc ~/.config/wal/templates/fuzzel.ini ~/.config/wal/templates/mako.conf ~/.cache/wal/labwc-themerc ~/.cache/wal/fuzzel.ini ~/.cache/wal/mako.conf ~/.cache/pip-window ~/.local/share/themes/FunkyPanda ~/.cache/cliphist ~/.cache/fuzzel ~/.cache/screenshot
-rm -f ~/.local/bin/screenshot ~/.local/bin/screenshot-tool ~/.local/bin/record-gif ~/.local/bin/waybar-media ~/.local/bin/power-menu ~/.local/bin/display-cycle ~/.local/bin/waybar-tailscale ~/.local/bin/tailscale-menu ~/.local/bin/quick-menu ~/.local/bin/quick-menu.fuzzel.bak ~/.local/bin/idle-watch ~/.local/bin/launcher ~/.local/bin/mouse45 ~/.local/bin/hotcorner-pip ~/.local/bin/pip-toggle ~/.local/bin/pip-window ~/.local/bin/pip-chooser ~/.local/bin/import-gnome-clip-pins.py ~/.local/bin/xi ~/.local/bin/clipboard-add ~/.local/bin/clipboard-widget ~/.local/bin/clipboard-topbar; rm -rf ~/.local/share/clipboard-widget
+rm -f ~/.local/bin/screenshot ~/.local/bin/screenshot-tool ~/.local/bin/record-gif ~/.local/bin/waybar-media ~/.local/bin/power-menu ~/.local/bin/display-cycle ~/.local/bin/waybar-tailscale ~/.local/bin/tailscale-menu ~/.local/bin/quick-menu ~/.local/bin/quick-menu.fuzzel.bak ~/.local/bin/idle-watch ~/.local/bin/launcher ~/.local/bin/mouse45 ~/.local/bin/hotcorner-pip ~/.local/bin/hotcorner-windows ~/.local/bin/window-list ~/.local/bin/pip-toggle ~/.local/bin/pip-window ~/.local/bin/pip-chooser ~/.local/bin/import-gnome-clip-pins.py ~/.local/bin/xi ~/.local/bin/clipboard-add ~/.local/bin/clipboard-widget ~/.local/bin/clipboard-topbar; rm -rf ~/.local/share/clipboard-widget
 # NOTE: live configs are symlinks into ~/.dotfiles — the rm commands above
 # remove the links; delete the repo itself too for a full purge:
 # rm -rf ~/.dotfiles

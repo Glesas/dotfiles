@@ -1,0 +1,68 @@
+#!/bin/sh
+# window-list — clickable window switcher (fuzzel dmenu).
+# Lists all toplevels (active first, marked ●), on selection activates
+# it via wlrctl. Invoked by hotcorner-windows on top-left corner hit;
+# also runnable directly. Single instance via flock.
+set -u
+
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+LOCK="$RUN/window-list.lock"
+exec 9>"$LOCK"
+command -v flock >/dev/null 2>&1 && { flock -n 9 || exit 0; }
+
+TMP="$(mktemp)"
+trap 'rm -f "$TMP"' EXIT
+
+# Active window title (for the ● marker), like pip-chooser.
+active_title() {
+  timeout 3 wlrctl toplevel list 2>/dev/null | while IFS= read -r line; do
+    app=${line%%:*}
+    title=${line#*: }
+    if timeout 2 wlrctl toplevel find "app_id:$app" "title:$title" state:active 2>/dev/null; then
+      printf '%s' "$title"
+      break
+    fi
+  done
+}
+
+ACTIVE=$(active_title)
+
+# Build "app_id<TAB>title" rows: active window first, then the rest
+# in wlrctl order. Display lines for fuzzel get a "N." index prefix
+# so the selection maps back unambiguously (titles may duplicate).
+{
+  if [ -n "$ACTIVE" ]; then
+    wlrctl toplevel list 2>/dev/null | while IFS= read -r line; do
+      app=${line%%:*}
+      title=${line#*: }
+      [ "$title" = "$ACTIVE" ] && printf '%s\t%s\n' "$app" "$title"
+    done
+  fi
+  wlrctl toplevel list 2>/dev/null | while IFS= read -r line; do
+    app=${line%%:*}
+    title=${line#*: }
+    [ "$title" = "$ACTIVE" ] || printf '%s\t%s\n' "$app" "$title"
+  done
+} > "$TMP"
+
+[ -s "$TMP" ] || exit 0
+count=$(wc -l < "$TMP")
+
+display=$(awk -F '\t' -v active="$ACTIVE" '{
+  mark = ($2 == active) ? "● " : "  "
+  printf "%d. %s%s (%s)\n", NR, mark, $2, $1
+}' "$TMP")
+
+choice=$(printf '%s\n' "$display" | fuzzel -d -l "$count" -p 'Windows: ') || exit 0
+[ -n "$choice" ] || exit 0
+
+idx=$(printf '%s' "$choice" | sed -n 's/^\([0-9][0-9]*\)\..*/\1/p')
+[ -n "$idx" ] || exit 0
+
+row=$(sed -n "${idx}p" "$TMP")
+app=$(printf '%s' "$row" | cut -f1)
+title=$(printf '%s' "$row" | cut -f2-)
+[ -n "$app" ] || exit 0
+
+wlrctl toplevel activate "app_id:$app" "title:$title" >/dev/null 2>&1 || \
+  wlrctl toplevel activate "app_id:$app" >/dev/null 2>&1

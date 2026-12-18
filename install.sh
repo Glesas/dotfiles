@@ -51,6 +51,8 @@ for p in \
   .local/bin/launcher \
   .local/bin/mouse45 \
   .local/bin/hotcorner-pip \
+  .local/bin/hotcorner-windows \
+  .local/bin/window-list \
   .local/bin/pip-toggle \
   .local/bin/pip-window \
   .local/bin/pip-chooser \

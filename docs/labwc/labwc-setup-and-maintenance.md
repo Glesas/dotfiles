@@ -57,8 +57,9 @@ Design rules the setup follows (respect them when changing things):
   (fuzzel, satty, pavucontrol) are preferred over always-running clones.
 - **No CopyQ, no cliphist** for clipboard anymore (see §5 for why), no
   GNOME apps autostarted except via explicit menu entries.
-- **Steam is never autostarted** (biggest idle RAM/battery cost; launch
-  manually, it auto-moves to workspace 2 via window rule).
+- **Steam is autostarted** (since 2026-12-18, at user request — despite
+  the idle RAM/battery cost); the rc.xml window rule sends it to
+  workspace 2 without switching (`follow="no"`).
 
 ## 3. File map (everything custom, grouped)
 
@@ -491,6 +492,11 @@ extension): moving the *cursor* into the screen's bottom-right corner
 (invisible 16×16 layer-shell surface, OVERLAY, any pointer device)
 executes `pip-toggle` (no args = focused window; `--select-window` =
 pick any window; `--all-off` = close all; `--select` = region mirror).
+The mirror-image **top-left corner** (`hotcorner-windows` daemon,
+same 16×16 invisible OVERLAY surface) opens `window-list`: all
+toplevels in a fuzzel dmenu (active window first, marked ●), click
+or arrows+Enter activates the pick via `wlrctl toplevel activate`.
+It sits over Waybar's extreme top-left corner pixels.
 A thumbnail is a dedicated **undecorated layer-shell overlay window**
 (no titlebar, red border, hover ✕ button) showing a live clone of the
 focused window captured via the **xdg screencast portal** (WINDOW
@@ -601,6 +607,25 @@ Bus ERRORs similarly rebuild the pipeline (≤ 5 consecutive,
 counter resets on the first good frame) instead of closing the
 thumbnail — that covers transient `target not found` at stream
 re-creation. EOS (source window destroyed) still closes the PiP.
+A second stall shape needs distinct-frame detection: the stream
+keeps delivering frames, but all byte-identical (rx healthy, tx
+decays 44→0), freezing the picture while the watchdog above sees
+no silence. The watchdog therefore also tracks *distinct* frames
+rendered: ≥ 2.5 s without a distinct frame (after ≥ 10 this
+pipeline) triggers recovery — a full portal *session* restart
+(new node subscription; pipeline rebuilds on the same node do not
+unstick it), re-picking the original window by the title captured
+at first Start (chooser-pick override, removed right after Start)
+so the source can't silently switch to whatever is focused later.
+Restarts that don't heal back off exponentially (30→60→120…300 s,
+reset after 50 distinct frames), so a permanently-stuck source
+causes at most a quiet restart every few minutes. Known unstuck-
+able case: Firefox/Zen hardware-overlay video — the composited
+output animates, but the surface buffer portal-wlr copies froze at
+overlay promotion (~10–40 s into playback); no client restart
+helps (backoff keeps it calm). Disabling hardware acceleration in
+Zen forces surface-rendered video and PiP then tracks normally;
+surface-buffer sources (Ghostty, Gtk apps) never trigger this.
 Cost of native capture: the UI thread copies + pixbuf-scales
 full-size frames (~20 % CPU measured for a 60 fps 800×600 source;
 more for 1080p60 video, in exchange for never stalling).
@@ -742,9 +767,10 @@ and show in both styles.
   (copied from the old flatpak data). VAAPI hardware decode uses system
   `intel-media-driver`/`libva-intel-driver`. If it aborts with TLS
   errors: `qt6-plugin-tls-openssl` + `qt6-wayland` must be installed.
-- **Steam**: autostarted in GNOME era, deliberately **not** in labwc
-  autostart (idle cost). Launch manually or via Favorites menu;
-  window rule sends it (and TF2) to workspace 2 without switching.
+- **Steam**: autostarted from labwc `autostart` (`steam &`, since
+  2026-12-18 at user request, reversing the original no-autostart
+  decision); window rule sends it (and TF2) to workspace 2 without
+  switching.
   Identifiers in rules are wildcards (`*steam*`, `*tf_linux64*`,
   `*moonlight*`, `*zen*`) — verify exact app_ids via the window
   switcher OSD (labwc shows identifier field) if rules misfire.
