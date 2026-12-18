@@ -1,0 +1,14 @@
+# swaylock — Funky Panda theme (matches pywal palette)
+# See `swaylock --help`: config keys mirror the long options,
+# colors are rrggbb[aa] without '#'.
+color=101010ff
+inside-color=00000000
+line-color=00000000
+ring-color=A74F5A
+key-hl-color=CD7A86
+bs-hl-color=A74F5A
+separator-color=A74F5A
+text-color=dedede
+font=DejaVu Sans
+indicator-radius=90
+indicator-thickness=10

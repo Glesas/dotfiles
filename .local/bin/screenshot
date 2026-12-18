@@ -43,6 +43,18 @@ if [ "$mode" = tool ]; then
   [ "$frame" = "$rest2" ] && frame=""
   region="$xy $wh"
   case "$tmode" in
+    image-full)
+      # Direct fullscreen capture (F/button in the tool): save the
+      # frozen full frame as-is and NEVER touch $region_file, so the
+      # last custom area survives for the next invocation.
+      sleep 0.2
+      if [ -n "$rest" ] && [ -f "$rest" ]; then
+        cp "$rest" "$tmp" || exit 1
+        rm -f "$rest"
+      else
+        grim "$tmp" || exit 1
+      fi
+      ;;
     image)
       sleep 0.2
       if [ -n "$frame" ] && [ -f "$frame" ]; then

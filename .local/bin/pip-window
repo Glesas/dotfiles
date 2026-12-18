@@ -1,0 +1,1196 @@
+#!/usr/bin/env python3
+"""pip-window — WTMB-style PiP thumbnail window (labwc).
+
+A dedicated, undecorated, always-on-top (layer-shell OVERLAY)
+thumbnail showing a live clone of a window — the labwc/Wayland
+mimic of G-dH's WTMB GNOME extension.
+
+Interactions
+------------
+  scroll              resize (up = bigger; 50 ms throttle)
+  Shift+scroll        opacity +/- 7 %
+  Ctrl+scroll         fine resize
+  drag                move the thumbnail (1:1 with the pointer)
+  hover               reveal the close button
+  middle-click        remove this thumbnail
+  right-click         toggle WTMB-style hover preview: after a
+                      400 ms hover the thumbnail grows to capture
+                      size, leaving restores it
+  double-click        manual preview toggle
+  Ctrl+left-click     reset to the default size
+  close button        remove this thumbnail
+  pip-toggle --all-off  remove every thumbnail
+
+Moving a layer-shell surface
+----------------------------
+There is no compositor-driven interactive move for layer surfaces,
+so dragging means updating the LEFT/TOP layer margins ourselves.
+
+GTK3 on Wayland cannot report root/screen coordinates: the root
+coords it delivers are the surface-local ones (proven by probe:
+a press inside a window at 1528,856 reported root 308,104). Using
+those as drag deltas makes the window move, which changes the
+local coords, which changes the next delta — the window then
+oscillates and trails the pointer.
+
+The reliable formula is: the pointer's screen position is
+
+    pointer = applied_margin + surface_local_coord
+
+because the margin *is* this surface's screen origin while LEFT
+and TOP are anchored. Each motion event therefore sets
+
+    target_margin = applied_margin + local - grab_local
+
+which keeps the grabbed point under the pointer, needs no root
+coords, and is immune to the feedback loop. Marginal changes are
+committed immediately (and a redraw is queued so the compositor
+gets the new margins without waiting for the next video frame).
+
+Capture
+-------
+Primary: xdg-desktop-portal ScreenCast with a WINDOW source,
+streamed through GStreamer (pipewiresrc -> videoconvert ->
+videoscale -> appsink). Scaling happens on the streaming thread,
+never on the GTK UI thread. With PIP_FOCUSED=1 (default) the
+portal chooser is our pip-chooser script, which returns the
+currently focused window via a flag file in
+$XDG_RUNTIME_DIR/pip/chooser-focused (no chooser UI, no
+synthetic keystrokes). PIP_FOCUSED=0 shows the normal fuzzel
+picker.
+
+Fallback (PIP_REGION, used by pip-toggle --select): wf-recorder
+captures a screen region as rawvideo (NUT container) into a FIFO;
+ffmpeg decodes/scales it into raw RGBA frames.
+
+Geometry (size, opacity, LEFT/TOP margins) is remembered per
+instance id in ~/.cache/pip-window/<id>.geom (v2 format
+"2:WxH@OPACITY@ML,MT"; v1 bottom-right-margin files are migrated
+on load).
+
+Env: PIP_ID, PIP_REGION, PIP_FOCUSED, PIP_DEBUG=1.
+"""
+import fcntl
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Gst", "1.0")
+gi.require_version("GstApp", "1.0")
+from gi.repository import (  # noqa: E402
+    Gdk, GdkPixbuf, Gio, GLib, Gst, GstApp, Gtk)
+try:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell  # noqa: E402
+except (ValueError, ImportError):
+    GtkLayerShell = None
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+PIP_ID = os.environ.get("PIP_ID") or uuid.uuid4().hex[:16]
+PIP_DIR = os.path.join(RUN, "pip")
+PIDFILE = os.path.join(PIP_DIR, "{}.pid".format(PIP_ID))
+LOCKPATH = os.path.join(PIP_DIR, "{}.lock".format(PIP_ID))
+FIFO = os.path.join(PIP_DIR, "{}.nut".format(PIP_ID))  # nut: rawvideo-capable
+CHOOSER_FLAG = os.path.join(PIP_DIR, "chooser-focused")
+REGION = os.environ.get("PIP_REGION", "")
+FOCUSED = os.environ.get("PIP_FOCUSED", "1") not in ("0", "")
+GEOM_FILE = os.path.join(
+    os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+    "pip-window", "{}.geom".format(PIP_ID))
+DEBUG = bool(os.environ.get("PIP_DEBUG"))
+
+BORDER = 2                 # CSS border width, drawn inside the allocation
+HOVER_DELAY_MS = 400
+SCROLL_THROTTLE = 0.05
+REGION_MAX_W = 960         # region capture scale cap (CPU fallback)
+MIN_W, MAX_W = 120.0, 1600.0
+DEFAULT_H = 216.0          # WTMB default: 20 % of a 1080p screen
+DEFAULT_MARGIN = 8         # gap from the screen edge
+
+
+def log(*args):
+    if DEBUG:
+        print("pip-window:", *args, file=sys.stderr, flush=True)
+
+
+def parse_region(text):
+    xy, wh = text.split()
+    x, y = (int(v) for v in xy.split(","))
+    w, h = (int(v) for v in wh.split("x"))
+    return x, y, w, h
+
+
+def acquire_single():
+    os.makedirs(PIP_DIR, exist_ok=True)
+    fd = os.open(LOCKPATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    with open(PIDFILE, "w") as f:
+        f.write(str(os.getpid()))
+    return fd
+
+
+def screen_geometry():
+    try:
+        mon = Gdk.Display.get_default().get_primary_monitor()
+        return mon.get_geometry().width, mon.get_geometry().height
+    except Exception:
+        return 1920, 1080
+
+
+class PipWindow(Gtk.Application):
+    def __init__(self):
+        # GtkApplication is single-instance per id; make the id unique
+        # per thumbnail ("i" prefix keeps the hash a valid D-Bus part).
+        super().__init__(application_id="org.labwc.pipwindow.i{}".format(PIP_ID))
+
+        # --- capture state ---
+        self.frames = queue.Queue(maxsize=2)
+        self.stop = threading.Event()
+        self.rx_frames = 0
+        self.tx_frames = 0
+        self.stats_id = None
+        self.pump_scheduled = False
+        self.gst_err_rebuilds = 0
+        self.gen_frames = 0            # samples on current pipeline
+        self.last_rx_at = 0.0          # monotonic time of last sample
+        self.last_watchdog_at = 0.0
+        self.wf = None
+        self.ff = None
+        self.gst_pipe = None
+        self.gst_node = None
+        self.gst_gen = 0
+        self.gst_target = None
+        self.gst_retarget_id = None
+        self.portal_conn = None
+        self.portal_session = None
+        self.start_attempts = 0
+        self.frame_w = self.frame_h = 0     # last delivered frame size
+        self.src_w = self.src_h = 0         # source window aspect
+        self.last_data = None               # last RGBA frame bytes
+        self.last_key = None
+
+        # --- UI state ---
+        self.win = None
+        self.box = None
+        self.image = None
+        self.close_btn = None
+        self.opacity = 1.0
+        self.disp_w = 480.0
+        self.disp_h = 270.0
+        self.margin_left = None
+        self.margin_top = None
+        self.old_margins = None             # (right, bottom) from a v1 file
+        self.geom_loaded = False
+
+        # --- interaction state ---
+        self.drag = False
+        self.grab_local = (0.0, 0.0)
+        self.scroll_last = 0.0
+        self.scroll_acc = 0.0
+        self.scroll_id = None
+        self.scroll_mods = 0
+        self.hover_id = None
+        self.preview_enabled = False
+        self.enlarged_by = None
+        self.saved_size = None
+        self.resize_pending = False
+        self.save_id = None
+        self.screen_w, self.screen_h = 1920, 1080
+
+        self._load_geometry()
+        if REGION:
+            _x, _y, rw, rh = parse_region(REGION)
+            self.src_w, self.src_h = rw, rh
+            if not self.geom_loaded:
+                self.disp_h = DEFAULT_H
+                self.disp_w = min(float(rw), DEFAULT_H * rw / max(1, rh))
+        self.default_size = (self.disp_w, self.disp_h)
+
+    # ================= geometry =================
+    def _load_geometry(self):
+        try:
+            text = open(GEOM_FILE).read().strip()
+            parts = text.split("@")
+            if text.startswith("2:"):
+                w, h = parts[0][2:].split("x")
+            else:
+                w, h = parts[0].split("x")   # v1
+            self.disp_w, self.disp_h = float(w), float(h)
+            if len(parts) > 1 and parts[1]:
+                self.opacity = max(0.25, min(1.0, float(parts[1])))
+            if len(parts) > 2 and parts[2]:
+                a, b = (int(v) for v in parts[2].split(","))
+                if text.startswith("2:"):
+                    self.margin_left, self.margin_top = a, b
+                else:
+                    self.old_margins = (a, b)   # v1: right/bottom
+            self.geom_loaded = True
+        except Exception:
+            pass
+
+    def _ensure_margins(self):
+        if self.margin_left is not None and self.margin_top is not None:
+            return
+        if self.old_margins is not None:
+            mr, mb = self.old_margins
+            self.margin_left = self.screen_w - mr - self.disp_w
+            self.margin_top = self.screen_h - mb - self.disp_h
+        else:
+            self.margin_left = self.screen_w - DEFAULT_MARGIN - self.disp_w
+            self.margin_top = self.screen_h - DEFAULT_MARGIN - self.disp_h
+        self._clamp_margins()
+
+    def _clamp_margins(self):
+        self._ensure_margins()
+        self.margin_left = int(max(0, min(self.screen_w - self.disp_w,
+                                          self.margin_left)))
+        self.margin_top = int(max(0, min(self.screen_h - self.disp_h,
+                                         self.margin_top)))
+
+    def _commit_margins(self):
+        if GtkLayerShell is None or self.win is None:
+            return
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.LEFT,
+                                 int(self.margin_left))
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP,
+                                 int(self.margin_top))
+        # Queue a frame so the margin change is committed now, not at
+        # the next video frame.
+        if self.box is not None:
+            self.box.queue_draw()
+
+    def _save_now(self):
+        self.save_id = None
+        w, h = (self.saved_size if self.enlarged_by and self.saved_size
+                else (self.disp_w, self.disp_h))
+        if self.margin_left is None:
+            return False
+        try:
+            os.makedirs(os.path.dirname(GEOM_FILE), exist_ok=True)
+            with open(GEOM_FILE, "w") as f:
+                f.write("2:{}x{}@{:.2f}@{},{}\n".format(
+                    int(w), int(h), self.opacity,
+                    int(self.margin_left), int(self.margin_top)))
+        except Exception:
+            pass
+        return False
+
+    def _queue_save(self):
+        if self.save_id:
+            GLib.source_remove(self.save_id)
+        self.save_id = GLib.timeout_add(400, self._save_now)
+
+    # ================= sizing =================
+    def _frame_size(self):
+        w = max(2, int(self.disp_w) - 2 * BORDER)
+        h = max(2, int(self.disp_h) - 2 * BORDER)
+        return w - (w % 2), h - (h % 2)
+
+    def _apply_size(self):
+        if self.image is None:
+            return
+        fw, fh = self._frame_size()
+        self.image.set_size_request(fw, fh)
+        self.box.set_size_request(int(self.disp_w), int(self.disp_h))
+        self._clamp_margins()
+        self._commit_margins()
+        self._render_last()          # re-scale the still picture
+        self.resize_pending = True
+        self._schedule_gst_retarget()
+
+    def _set_size(self, w, h):
+        # Preserve the incoming aspect ratio through EVERY clamp.
+        # (The old per-dimension MAX_W clamp let height keep growing
+        # after width capped at 1600, distorting e.g. 16:9 -> ~13:10
+        # instead of fitting the screen at the source aspect.)
+        if w <= 0 or h <= 0:
+            return
+        # absolute cap: never larger than the screen itself
+        cap = float(max(self.screen_w, self.screen_h, MAX_W))
+        scale = min(1.0, cap / max(w, h))
+        w, h = w * scale, h * scale
+        # fit the whole thumbnail on screen (margins auto-move in
+        # _clamp_margins; here only the size is fitted, by scaling
+        # both dimensions together so the aspect never changes)
+        max_w = self.screen_w - 2 * DEFAULT_MARGIN
+        max_h = self.screen_h - 2 * DEFAULT_MARGIN
+        scale = min(1.0, max_w / w, max_h / h)
+        w, h = w * scale, h * scale
+        # minimum size, aspect preserved
+        if w < MIN_W:
+            h *= MIN_W / w
+            w = MIN_W
+            if h > max_h:      # re-fit if the min-size upscale overflowed
+                scale = max_h / h
+                w, h = w * scale, h * scale
+        self.disp_w, self.disp_h = w, h
+        self._apply_size()
+
+    def _default_for(self, sw, sh):
+        h = min(DEFAULT_H, self.screen_h * 0.4)
+        w = min(float(sw), h * sw / max(1, sh))
+        return w, h
+
+    def _enlarge(self, how):
+        if self.enlarged_by or not self.src_w:
+            return
+        self.saved_size = (self.disp_w, self.disp_h)
+        self.enlarged_by = how
+        w = min(float(self.src_w), 1280.0)
+        if w < self.disp_w:
+            w = self.disp_w
+        self._set_size(w, w * self.src_h / self.src_w)
+
+    def _restore_size(self):
+        if not self.enlarged_by or not self.saved_size:
+            return
+        w, h = self.saved_size
+        self.enlarged_by = None
+        self.saved_size = None
+        self._set_size(w, h)
+
+    # ================= window =================
+    def do_activate(self):
+        if self.win is not None:
+            self.win.present()
+            return
+        self.screen_w, self.screen_h = screen_geometry()
+        self._ensure_margins()
+        self._clamp_margins()
+
+        win = Gtk.ApplicationWindow(application=self)
+        win.set_title("PiP")
+        win.set_resizable(True)
+        win.set_accept_focus(False)
+        win.set_property("opacity", self.opacity)
+        scroll_mask = (Gdk.EventMask.SCROLL_MASK
+                       | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        win.add_events(scroll_mask | Gdk.EventMask.POINTER_MOTION_MASK
+                       | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        if GtkLayerShell is not None:
+            GtkLayerShell.init_for_window(win)
+            GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+            try:
+                mon = Gdk.Display.get_default().get_primary_monitor()
+                GtkLayerShell.set_monitor(win, mon)
+            except Exception:
+                pass
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.LEFT, True)
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_margin(win, GtkLayerShell.Edge.LEFT,
+                                     int(self.margin_left))
+            GtkLayerShell.set_margin(win, GtkLayerShell.Edge.TOP,
+                                     int(self.margin_top))
+            GtkLayerShell.set_exclusive_zone(win, 0)
+            GtkLayerShell.set_keyboard_mode(
+                win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+          window { background-color: transparent; }
+          box.pip-frame {
+            border: 2px solid #A74F5A;
+            border-radius: 10px;
+            background-color: #101010;
+          }
+          button.pip-close {
+            background-color: rgba(16,16,16,0.85);
+            color: #dedede;
+            border: 1px solid #A74F5A;
+            border-radius: 12px;
+            padding: 0px 6px;
+            font-size: 11px;
+          }
+          button.pip-close:hover { background-color: #A74F5A; color: #fff; }
+        """)
+        win.get_style_context().add_provider(
+            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        overlay = Gtk.Overlay()
+        box = Gtk.EventBox()
+        box.get_style_context().add_class("pip-frame")
+        box.add_events(scroll_mask
+                       | Gdk.EventMask.POINTER_MOTION_MASK
+                       | Gdk.EventMask.BUTTON1_MOTION_MASK
+                       | Gdk.EventMask.BUTTON_PRESS_MASK
+                       | Gdk.EventMask.BUTTON_RELEASE_MASK
+                       | Gdk.EventMask.ENTER_NOTIFY_MASK
+                       | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        box.set_size_request(int(self.disp_w), int(self.disp_h))
+
+        self.image = Gtk.Image()
+        self.image.set_from_icon_name("video-display", Gtk.IconSize.DIALOG)
+        self.image.add_events(scroll_mask)
+        self.image.connect("scroll-event", self._on_scroll)
+        box.add(self.image)
+        overlay.add(box)
+
+        self.close_btn = Gtk.Button(label="✕")
+        self.close_btn.get_style_context().add_class("pip-close")
+        self.close_btn.set_can_focus(False)
+        self.close_btn.set_opacity(0.0)
+        self.close_btn.set_halign(Gtk.Align.END)
+        self.close_btn.set_valign(Gtk.Align.START)
+        self.close_btn.set_margin_top(4)
+        self.close_btn.set_margin_end(4)
+        self.close_btn.connect("clicked", lambda _b: self._shutdown())
+        overlay.add_overlay(self.close_btn)
+
+        win.add(overlay)
+        win.connect("scroll-event", self._on_scroll)
+        box.connect("scroll-event", self._on_scroll)
+        box.connect("button-press-event", self._on_button_press)
+        box.connect("motion-notify-event", self._on_motion)
+        box.connect("button-release-event", self._on_button_release)
+        box.connect("grab-broken-event",
+                    lambda _w, _e: self._end_drag("grab-broken"))
+        box.connect("enter-notify-event", self._on_enter)
+        box.connect("leave-notify-event", self._on_leave)
+        win.connect("delete-event", lambda _w, _e: self._shutdown())
+        self.win = win
+        self.box = box
+        win.show_all()
+        self._apply_size()
+        GLib.timeout_add(1000, self._watchdog)
+        if DEBUG:
+            GLib.timeout_add(1000, self._log_mapped)
+            self.stats_id = GLib.timeout_add(2000, self._log_stats)
+        self._drop_privileges()
+        if REGION:
+            self._start_region_pipeline()
+        else:
+            self._start_portal()
+        signal.signal(signal.SIGTERM, lambda *_a: self._shutdown())
+        signal.signal(signal.SIGINT, lambda *_a: self._shutdown())
+
+    def _log_mapped(self):
+        if self.win is not None:
+            a = self.win.get_allocation()
+            log("mapped {}x{} L{} T{}".format(
+                a.width, a.height, self.margin_left, self.margin_top))
+        return False
+
+    def _log_stats(self):
+        log("frames rx={} tx={} qsize={} disp={}x{} frame={}x{}".format(
+            self.rx_frames, self.tx_frames, self.frames.qsize(),
+            int(self.disp_w), int(self.disp_h),
+            self.frame_w, self.frame_h))
+        self.rx_frames = self.tx_frames = 0
+        return True
+
+    # ================= input =================
+    def _on_scroll(self, _widget, event):
+        # Accumulate scroll into whole steps. Smooth devices (touchpads)
+        # deliver many small delta_y values; a mouse wheel delivers ±1
+        # per notch but in rapid bursts. Applying accumulated steps at
+        # most every 50 ms keeps the UI cheap without discarding the
+        # notches that arrive inside the cooldown.
+        if event.delta_y:
+            self.scroll_acc -= event.delta_y
+        elif event.direction == Gdk.ScrollDirection.UP:
+            self.scroll_acc += 1.0
+        elif event.direction == Gdk.ScrollDirection.DOWN:
+            self.scroll_acc -= 1.0
+        else:
+            return True
+        log("scroll raw delta={} dir={} acc={:.2f}".format(
+            event.delta_y, event.direction, self.scroll_acc))
+        self.scroll_mods = event.state
+        self._flush_scroll()
+        if self.scroll_id is None:
+            wait = self.scroll_last + SCROLL_THROTTLE - time.monotonic()
+            self.scroll_id = GLib.timeout_add(
+                max(10, int(wait * 1000) + 1), self._scroll_timeout)
+        return True
+
+    def _scroll_timeout(self):
+        self.scroll_id = None
+        self._flush_scroll()
+        if abs(self.scroll_acc) >= 1.0 and self.scroll_id is None:
+            self.scroll_id = GLib.timeout_add(
+                int(SCROLL_THROTTLE * 1000), self._scroll_timeout)
+        return False
+
+    def _flush_scroll(self):
+        now = time.monotonic()
+        if now - self.scroll_last < SCROLL_THROTTLE:
+            return
+        steps = int(self.scroll_acc)
+        if not steps:
+            return
+        self.scroll_acc -= steps
+        self.scroll_last = now
+        state = self.scroll_mods
+        log("scroll steps={} state={}".format(steps, state))
+        if state & Gdk.ModifierType.SHIFT_MASK:
+            self.opacity = max(0.25, min(1.0,
+                                        self.opacity + 0.07 * steps))
+            self.win.set_property("opacity", self.opacity)
+        else:
+            factor = 1.12 if not (state & Gdk.ModifierType.CONTROL_MASK) \
+                else 1.035
+            new_w = self.disp_w * (factor ** steps)
+            ratio = (self.src_w / self.src_h if self.src_w and self.src_h
+                     else self.disp_w / max(1.0, self.disp_h))
+            self._set_size(new_w, (new_w - 2 * BORDER) / ratio + 2 * BORDER)
+        self._queue_save()
+
+    def _on_button_press(self, _widget, event):
+        if event.button == 1:
+            if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+                if self.enlarged_by == "manual":
+                    self._restore_size()
+                else:
+                    self._enlarge("manual")
+                return True
+            if event.state & Gdk.ModifierType.CONTROL_MASK:
+                self.enlarged_by = None
+                self.saved_size = None
+                self._set_size(*self.default_size)
+                return True
+            self._start_drag(event)
+            return True
+        if event.button == 2:       # middle: remove thumbnail
+            self._shutdown()
+            return True
+        if event.button == 3:       # right: hover-preview toggle
+            self.preview_enabled = not self.preview_enabled
+            log("hover preview:", self.preview_enabled)
+            if not self.preview_enabled and self.enlarged_by == "hover":
+                self._restore_size()
+            return True
+        return False
+
+    def _start_drag(self, event):
+        self.drag = True
+        # surface-local grab point; the screen position of the grabbed
+        # point is margin_left/top + this (see module docstring)
+        self.grab_local = (event.x, event.y)
+        self.cancel_hover()
+        self.box.grab_add()
+        log("drag start local {:.1f},{:.1f} margins {},{}".format(
+            event.x, event.y, self.margin_left, self.margin_top))
+
+    def _on_motion(self, _widget, event):
+        if not self.drag:
+            return False
+        if not (event.state & Gdk.ModifierType.BUTTON1_MASK):
+            self._end_drag("button-lost")    # release happened unseen
+            return False
+        # Pointer screen position: applied surface origin + local coord.
+        # No event.x_root here — GTK3/Wayland reports local coords there.
+        target_left = self.margin_left + event.x - self.grab_local[0]
+        target_top = self.margin_top + event.y - self.grab_local[1]
+        new_left = int(round(max(0, min(self.screen_w - self.disp_w,
+                                        target_left))))
+        new_top = int(round(max(0, min(self.screen_h - self.disp_h,
+                                       target_top))))
+        if (new_left, new_top) == (int(self.margin_left),
+                                   int(self.margin_top)):
+            return True
+        log("motion local {:.1f},{:.1f} -> margins {},{}".format(
+            event.x, event.y, new_left, new_top))
+        self.margin_left, self.margin_top = new_left, new_top
+        self._commit_margins()
+        return True
+
+    def _on_button_release(self, _widget, event):
+        if event.button == 1 and self.drag:
+            self._end_drag("release")
+        return False
+
+    def _end_drag(self, how="end"):
+        if not self.drag:
+            return
+        self.drag = False
+        try:
+            self.box.grab_remove()
+        except Exception:
+            pass
+        log("drag end ({}) margins {},{}".format(
+            how, self.margin_left, self.margin_top))
+        self._queue_save()
+
+    def cancel_hover(self):
+        if self.hover_id:
+            GLib.source_remove(self.hover_id)
+            self.hover_id = None
+
+    def _on_enter(self, _widget, _event):
+        self.close_btn.set_opacity(0.94)
+        if not self.preview_enabled or self.enlarged_by or self.hover_id:
+            return False
+
+        def fire():
+            self.hover_id = None
+            if (self.preview_enabled and not self.enlarged_by
+                    and not self.drag and self.src_w):
+                self._enlarge("hover")
+            return False
+
+        self.hover_id = GLib.timeout_add(HOVER_DELAY_MS, fire)
+        return False
+
+    def _on_leave(self, _widget, _event):
+        if self.drag:
+            return False
+        self.close_btn.set_opacity(0.0)
+        self.cancel_hover()
+        if self.enlarged_by == "hover":
+            self._restore_size()
+        return False
+
+    # ================= privileges / chooser flag =================
+    def _drop_privileges(self):
+        """Drop egid back to the real gid and restore dumpable.
+
+        Needed when launched from an sg/newgrp context (egid=input):
+        the portal frontend's /proc/<pid>/root sandbox check denies
+        callers whose gid differs from its own or whose dumpable flag
+        was cleared by the setgid exec. No-op in a normal login.
+        """
+        try:
+            rgid = os.getgid()
+            os.setresgid(rgid, rgid, rgid)
+        except Exception:
+            pass
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6", use_errno=True).prctl(4, 1, 0, 0, 0)
+        except Exception:
+            pass
+
+    def _set_chooser_flag(self, on):
+        try:
+            if on:
+                os.makedirs(PIP_DIR, exist_ok=True)
+                with open(CHOOSER_FLAG, "w") as f:
+                    f.write(str(os.getpid()))
+            else:
+                os.unlink(CHOOSER_FLAG)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+
+    # ================= region fallback =================
+    def _start_region_pipeline(self):
+        try:
+            os.unlink(FIFO)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(FIFO)
+        rw, rh = self.src_w, self.src_h
+        cw = min(rw, REGION_MAX_W)
+        ch = max(2, int(rh * cw / max(1, rw)) // 2 * 2)
+        cw = max(2, cw // 2 * 2)
+        self.region_frame = (cw, ch)
+        devnull = subprocess.DEVNULL
+        # rawvideo in a NUT container: no x264 encode/decode CPU in an
+        # already busy session; the FIFO lives in RAM.
+        self.wf = subprocess.Popen(
+            ["wf-recorder", "-g", REGION, "-r", "15", "-D",
+             "-c", "rawvideo", "-f", FIFO],
+            stdout=devnull, stderr=devnull, stdin=devnull)
+        self.ff = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-i", FIFO,
+             "-vf", "scale={}:{}".format(cw, ch),
+             "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
+            stdout=subprocess.PIPE, stderr=devnull, stdin=devnull)
+        threading.Thread(target=self._region_reader, daemon=True).start()
+
+    def _region_reader(self):
+        cw, ch = self.region_frame
+        want = cw * ch * 4
+        stream = self.ff.stdout
+        while not self.stop.is_set():
+            data = stream.read(want)
+            if not data or len(data) < want:
+                break
+            self._offer((data, cw, ch))
+        if not self.stop.is_set():
+            GLib.idle_add(self._shutdown)
+
+    def _offer(self, item):
+        try:
+            self.frames.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self.frames.put_nowait(item)
+        except queue.Full:
+            pass
+        # Wake the UI only when there is a new frame: no polling
+        # latency, so 60 fps sources render at 60 fps.
+        if not self.pump_scheduled and not self.stop.is_set():
+            self.pump_scheduled = True
+            GLib.idle_add(self._pump)
+
+    # ================= portal =================
+    @staticmethod
+    def _token():
+        return uuid.uuid4().hex
+
+    @staticmethod
+    def _options(options):
+        out = {}
+        for k, v in options.items():
+            if isinstance(v, GLib.Variant):
+                out[k] = v
+            elif isinstance(v, bool):
+                out[k] = GLib.Variant("b", v)
+            elif isinstance(v, int):
+                out[k] = GLib.Variant("u", v)
+            else:
+                out[k] = GLib.Variant("s", str(v))
+        return out
+
+    def _start_portal(self):
+        try:
+            self.portal_conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except Exception as exc:
+            log("no session bus:", exc)
+            self._shutdown()
+            return
+        if FOCUSED:
+            # pip-chooser auto-selects the focused window while this
+            # flag exists (pid + freshness checked there).
+            self._set_chooser_flag(True)
+        self._portal_call(
+            "CreateSession",
+            {"handle_token": self._token(),
+             "session_handle_token": self._token()},
+            "(a{sv})", self._on_session_created)
+
+    def _portal_call(self, method, options, signature, callback, prefix=()):
+        token = str(options.get("handle_token", ""))
+        options = self._options(options)
+        sender = (self.portal_conn.get_unique_name().lstrip(":")
+                  .replace(".", "_").replace("-", "_"))
+        path = "/org/freedesktop/portal/desktop/request/{}/{}".format(
+            sender, token)
+        holder = {}
+
+        def on_response(_c, _s, _p, _i, _sig, params, _u):
+            log("portal", method, "response")
+            self.portal_conn.signal_unsubscribe(holder["sub"])
+            callback(params.unpack())
+
+        holder["sub"] = self.portal_conn.signal_subscribe(
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.portal.Request", "Response", path, None,
+            Gio.DBusSignalFlags.NONE, on_response, None)
+        params = GLib.Variant(signature, tuple(prefix) + (options,))
+        log("portal", method, path)
+        self.portal_conn.call(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.ScreenCast", method, params, None,
+            Gio.DBusCallFlags.NONE, -1, None,
+            lambda conn, res, _u, m=method: self._call_done(conn, res, m),
+            None)
+
+    def _call_done(self, conn, res, method):
+        try:
+            conn.call_finish(res)
+        except Exception as exc:
+            log("portal", method, "failed:", exc)
+            # portal-wlr sometimes rejects Start with "Invalid session"
+            # if it lands before the backend session is ready; retry.
+            if (method == "Start" and "Invalid session" in str(exc)
+                    and self.start_attempts < 4):
+                log("retrying Start")
+                GLib.timeout_add(
+                    700, lambda: (self._portal_start(), False)[-1])
+                return
+            self._shutdown()
+
+    def _on_session_created(self, params):
+        code, results = params
+        if code != 0:
+            log("CreateSession response", code)
+            self._shutdown()
+            return
+        sh = results["session_handle"]
+        self.portal_session = (sh.unpack() if isinstance(sh, GLib.Variant)
+                               else str(sh))
+        log("portal session", self.portal_session)
+        self._portal_call(
+            "SelectSources",
+            {"types": GLib.Variant("u", 2),
+             "multiple": GLib.Variant("b", False),
+             "handle_token": self._token()},
+            "(oa{sv})",
+            lambda _p: self._portal_start(),
+            prefix=(self.portal_session,))
+
+    def _portal_start(self):
+        self.start_attempts += 1
+        self._portal_call(
+            "Start",
+            {"handle_token": self._token()},
+            "(osa{sv})", self._on_started,
+            prefix=(self.portal_session, ""))
+        # No synthetic Return: with PIP_FOCUSED=1 the chooser script
+        # returns the focused window synchronously; with
+        # PIP_FOCUSED=0 the user picks in fuzzel.
+
+    def _on_started(self, params):
+        self._set_chooser_flag(False)
+        code, results = params
+        if code != 0:
+            log("Start response", code, "(chooser cancelled?)")
+            self._shutdown()
+            return
+        streams = results["streams"]
+        if isinstance(streams, GLib.Variant):
+            streams = streams.unpack()
+        node_id = streams[0][0]
+        props = streams[0][1]
+        if isinstance(props, dict):
+            size = props.get("size")
+            if isinstance(size, (tuple, list)) and len(size) == 2:
+                self.src_w, self.src_h = int(size[0]), int(size[1])
+        log("portal stream node", node_id, "src", self.src_w, self.src_h)
+        self._adopt_source_size()
+        self._start_gst(node_id)
+
+    def _adopt_source_size(self):
+        """First knowledge of the source: default size + position."""
+        if not self.src_w or not self.src_h:
+            return
+        if not self.geom_loaded:
+            self.disp_w, self.disp_h = self._default_for(self.src_w,
+                                                         self.src_h)
+            self.default_size = (self.disp_w, self.disp_h)
+            self.margin_left = self.margin_top = None
+            self._ensure_margins()
+            self._apply_size()
+        else:
+            self._apply_size()
+
+    # ================= GStreamer =================
+    def _gst_want_size(self):
+        """Capture-stream size to negotiate: always native.
+
+        Fixed-size caps (the thumbnail size) negotiate fine against
+        some portal nodes (ANIMTEST/Ghostty) but fail against Zen's
+        node with "error set output format: -22 (Invalid argument)",
+        and every source reconfigure (fullscreen toggle, resize)
+        renegotiates and can stall/error the stream. The native
+        pipeline never constrains the size; the UI scales each frame
+        to the thumbnail (_pump pixbuf scale), which also makes
+        resizes instant (no pipeline rebuild) and fullscreen
+        transitions seamless (new frame size just flows through).
+        """
+        return None
+
+    def _schedule_gst_retarget(self, force=False):
+        if self.gst_node is None:
+            return
+        if self.gst_retarget_id:
+            GLib.source_remove(self.gst_retarget_id)
+
+        def fire():
+            self.gst_retarget_id = None
+            # Only forced rebuilds (bus ERROR recovery) rebuild the
+            # pipeline now; resizes are handled by UI scaling.
+            if force:
+                self._build_gst(None)
+            return False
+
+        self.gst_retarget_id = GLib.timeout_add(120, fire)
+
+    def _stop_gst(self):
+        self.gst_gen += 1
+        pipe = self.gst_pipe
+        self.gst_pipe = None
+        self.gst_target = None
+        if pipe is not None:
+            bus = pipe.get_bus()
+            if bus is not None:
+                try:
+                    bus.remove_signal_watch()
+                except Exception:
+                    pass
+            try:
+                pipe.set_state(Gst.State.NULL)
+            except Exception:
+                pass
+
+    def _start_gst(self, node_id):
+        self.gst_node = node_id
+        self._build_gst(self._gst_want_size())
+
+    def _build_gst(self, target):
+        Gst.init(None)
+        self._stop_gst()
+        gen = self.gst_gen
+        # Build the pipeline by hand: a parse_launch'd appsink comes
+        # back as a plain GstElement without the AppSink methods
+        # (pull_sample) in this binding; factory-made ones are typed.
+        # Native-size passthrough (see _gst_want_size); the UI
+        # scales each frame to the thumbnail size in _pump.
+        src = Gst.ElementFactory.make("pipewiresrc", "src")
+        src.set_property("path", str(self.gst_node))
+        conv = Gst.ElementFactory.make("videoconvert", "conv")
+        scale = Gst.ElementFactory.make("videoscale", "scale")
+        caps = Gst.ElementFactory.make("capsfilter", "caps")
+        caps.set_property("caps", Gst.Caps.from_string(
+            "video/x-raw,format=RGBA"))
+        sink = Gst.ElementFactory.make("appsink", "sink")
+        sink.set_property("emit-signals", True)
+        sink.set_property("sync", False)
+        sink.set_property("max-buffers", 2)
+        sink.set_property("drop", True)
+        # capsfilter: format only, NO width/height (see
+        # _gst_want_size). videoscale passes the native size through.
+        pipe = Gst.Pipeline.new("pip")
+        for el in (src, conv, scale, caps, sink):
+            pipe.add(el)
+        if not (src.link(conv) and conv.link(scale)
+                and scale.link(caps) and caps.link(sink)):
+            log("gst link failed")
+            pipe.set_state(Gst.State.NULL)
+            self._shutdown()
+            return
+        sink.connect("new-sample", self._on_sample, gen)
+        bus = pipe.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message", self._on_bus, gen)
+        self.gst_pipe = pipe
+        self.gst_target = target
+        self.gen_frames = 0
+        self.last_rx_at = time.monotonic()
+        log("gst start native")
+        pipe.set_state(Gst.State.PLAYING)
+
+    def _on_bus(self, _bus, msg, gen):
+        # Ignore messages from a pipeline replaced by a rebuild.
+        if gen != self.gst_gen:
+            return True
+        if msg.type == Gst.MessageType.ERROR:
+            try:
+                err, dbg = msg.parse_error()
+            except Exception:
+                err, dbg = None, None
+            log("gst bus ERROR", err.message if err else "?", "|",
+                dbg or ("no debug info"))
+            # A reconfigure (fullscreen/resize/format negotiation)
+            # can error the playing pipeline; a fresh one recovers,
+            # a dead source node just fails again and EOS follows.
+            if (self.gst_node is not None and not self.stop.is_set()
+                    and self.gst_err_rebuilds < 5):
+                self.gst_err_rebuilds += 1
+                log("gst bus ERROR -> rebuild #{}".format(
+                    self.gst_err_rebuilds))
+                self._schedule_gst_retarget(force=True)
+            elif not self.stop.is_set():
+                log("gst bus ERROR -> shutdown (rebuilds exhausted)")
+                self._shutdown()
+            return True
+        if msg.type == Gst.MessageType.EOS:
+            # Source window closed / stream ended: WTMB removes the
+            # thumbnail when its source window is destroyed.
+            log("gst bus EOS -> shutdown")
+            self._shutdown()
+        elif DEBUG and msg.type in (Gst.MessageType.STRUCTURE_CHANGE,
+                                    Gst.MessageType.STREAM_START):
+            log("gst bus", msg.type)
+        return True
+
+    def _on_sample(self, sink, gen):
+        """Streaming thread: copy the frame, hand it to the UI."""
+        if gen != self.gst_gen:
+            return Gst.FlowReturn.OK
+        sample = sink.pull_sample()
+        if sample is None:
+            return Gst.FlowReturn.OK
+        caps = sample.get_caps().get_structure(0)
+        ok_w, w = caps.get_int("width")
+        ok_h, h = caps.get_int("height")
+        buf = sample.get_buffer()
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if ok and ok_w and ok_h:
+            self._offer((bytes(info.data[:w * h * 4]), w, h))
+            self.rx_frames += 1
+            self.gen_frames += 1
+            self.last_rx_at = time.monotonic()
+            self.gst_err_rebuilds = 0
+        if ok:
+            buf.unmap(info)
+        return Gst.FlowReturn.OK
+
+    def _watchdog(self):
+        """Recover a silently stalled capture stream.
+
+        A source reconfigure (Zen fullscreen toggle) can leave the
+        PipeWire stream delivering no frames at all — no EOS, no
+        bus ERROR (observed: rx drops to 0 and stays, last frame
+        frozen, until a manual resize rebuilt the pipeline). A
+        fresh pipeline renegotiates and resumes. Anti-churn: only
+        fire when this pipeline had already delivered >= 20 frames
+        (a genuinely active source), or at most once per 30 s after
+        a >= 1 frame start (truly static windows send almost no
+        frames and must not rebuild-loop).
+        """
+        if self.stop.is_set() or self.gst_pipe is None:
+            return True
+        now = time.monotonic()
+        silent = now - self.last_rx_at
+        if silent >= 3.0 and self.gen_frames >= 1:
+            active = self.gen_frames >= 20
+            throttled_ok = now - self.last_watchdog_at >= 30.0
+            if active or throttled_ok:
+                log("watchdog: no frames for {:.1f}s "
+                    "(gen_frames={}) -> rebuild".format(silent,
+                                                        self.gen_frames))
+                self.last_watchdog_at = now
+                self._build_gst(None)
+                return True
+        return True
+
+    # ================= frame pump =================
+    def _render_last(self):
+        if self.last_data is None or self.image is None:
+            return False
+        data, fw, fh = self.last_data
+        tw, th = self._frame_size()
+        pix = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, True, 8,
+            fw, fh, fw * 4)
+        if (fw, fh) != (tw, th):
+            pix = pix.scale_simple(tw, th,
+                                   GdkPixbuf.InterpType.BILINEAR)
+        self.image.set_from_pixbuf(pix)
+        self.last_key = (data, fw, fh, tw, th)
+        return False
+
+    def _pump(self):
+        self.pump_scheduled = False
+        if self.stop.is_set():
+            return False
+        got = None
+        try:
+            while True:
+                got = self.frames.get_nowait()
+        except queue.Empty:
+            pass
+        if got is not None:
+            data, fw, fh = got
+            self.frame_w, self.frame_h = fw, fh
+            self.last_data = (data, fw, fh)
+            tw, th = self._frame_size()
+            key = (data, fw, fh, tw, th)
+            if key != self.last_key:
+                if (fw, fh) != (tw, th):
+                    pix = GdkPixbuf.Pixbuf.new_from_bytes(
+                        GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB,
+                        True, 8, fw, fh, fw * 4)
+                    pix = pix.scale_simple(tw, th,
+                                           GdkPixbuf.InterpType.BILINEAR)
+                else:
+                    pix = GdkPixbuf.Pixbuf.new_from_bytes(
+                        GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB,
+                        True, 8, fw, fh, fw * 4)
+                self.last_key = key
+                self.image.set_from_pixbuf(pix)
+                self.tx_frames += 1
+                if not self.src_w:
+                    # no portal size property: learn the aspect from
+                    # the first frame, then settle the default size
+                    self.src_w, self.src_h = fw, fh
+                    if not self.geom_loaded:
+                        self.disp_w, self.disp_h = self._default_for(fw, fh)
+                        self.default_size = (self.disp_w, self.disp_h)
+                        self.margin_left = self.margin_top = None
+                        self._ensure_margins()
+                    self._apply_size()
+                elif (not self.enlarged_by
+                        and abs(fw * self.src_h - fh * self.src_w)
+                        * 100 > fw * self.src_w):
+                    # Source aspect changed (fullscreen toggle,
+                    # window resize): follow it so the picture is
+                    # not stretched; width stays as the user set it.
+                    self.src_w, self.src_h = fw, fh
+                    self._set_size(self.disp_w,
+                                   self.disp_w * fh / max(1, fw))
+            self.resize_pending = False
+        return False
+
+    # ================= teardown =================
+    def _shutdown(self):
+        if self.stop.is_set():
+            return False
+        log("shutdown")
+        self.stop.set()
+        self._set_chooser_flag(False)
+        self.drag = False
+        try:
+            if self.box is not None:
+                self.box.grab_remove()
+        except Exception:
+            pass
+        self._save_now()
+        if self.portal_session and self.portal_conn:
+            try:
+                self.portal_conn.call(
+                    "org.freedesktop.portal.Desktop", self.portal_session,
+                    "org.freedesktop.portal.Session", "Close",
+                    GLib.Variant("(a{sv})", ({},)), None,
+                    Gio.DBusCallFlags.NO_AUTO_START, -1, None, None, None)
+            except Exception:
+                pass
+        self.gst_node = None
+        self._stop_gst()
+        for proc, sig in ((self.wf, signal.SIGINT),
+                          (self.ff, signal.SIGTERM)):
+            if proc is not None:
+                try:
+                    proc.send_signal(sig)
+                except Exception:
+                    pass
+        try:
+            os.unlink(FIFO)
+        except OSError:
+            pass
+        try:
+            if int(open(PIDFILE).read().strip()) == os.getpid():
+                os.unlink(PIDFILE)
+        except Exception:
+            pass
+        if self.win is not None:
+            self.win.destroy()
+        self.quit()
+        return False
+
+
+def main():
+    # Restore dumpability if an ancestor (e.g. an sg/newgrp-launched
+    # daemon) cleared it: the portal frontend opens /proc/<pid>/root
+    # for its sandbox check and denies the session otherwise.
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(4, 1, 0, 0, 0)
+    except Exception:
+        pass
+    _lock_fd = acquire_single()  # noqa: F841 (held for process life)
+    Gst.init(None)
+    return PipWindow().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

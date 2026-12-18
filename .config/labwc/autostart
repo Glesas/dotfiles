@@ -8,16 +8,28 @@ swaybg -i ~/.config/background -m fill &
 waybar -c ~/.config/waybar/config.jsonc -s ~/.config/waybar/style.css &
 mako &
 
-# Idle -> dim -> lock -> suspend (GNOME gsd-power equivalent, plan 9.1)
+# Idle timeline: dim 150s -> screen off 295s -> lock 300s -> suspend
+# 900s (15 min, AC and battery alike). Locking AFTER the screen goes
+# off means the lock UI is never seen staring at a bright screen;
+# any key/mouse resumes (screen on + brightness restore) onto the
+# themed swaylock. (GNOME gsd-power equivalent, plan 9.1; screen-off
+# via wlopm DPMS — NOT wlr-randr --off/--on: output reconfiguration
+# corrupts Firefox/Zen Wayland popup scaling (panels created 1x1,
+# invisible; Mozilla bugs 2033358/2041556). DPMS power-off does not
+# reconfigure the output. Fixed 2026-12-17; see maintenance doc §14.)
 # swayidle 1.9: lock-before-suspend is "before-sleep" (after the timeouts),
 # and "lock" responds to logind/elogind lock-session requests.
 swayidle -w \
   timeout 150 'brightnessctl -s set 30%' resume 'brightnessctl -r' \
+  timeout 295 'wlopm --off eDP-1' resume 'wlopm --on eDP-1' \
   timeout 300 'swaylock -f' \
-  timeout 900 'sh -c "[ \"$(cat /sys/class/power_supply/AC/online 2>/dev/null)\" = 0 ] && loginctl suspend"' \
-  timeout 1500 'loginctl suspend' \
+  timeout 900 'loginctl suspend' \
   before-sleep 'swaylock -f' \
   lock 'swaylock -f' &
+
+# Hot corner: CURSOR into the screen bottom-right corner creates a
+# WTMB-style PiP thumbnail (hotcorner-pip layer surface -> pip-toggle).
+~/.local/bin/hotcorner-pip &
 
 # Idle inhibitor (GNOME playback-inhibition equivalent): while media
 # is playing (MPRIS) or the screen content keeps changing (topbar

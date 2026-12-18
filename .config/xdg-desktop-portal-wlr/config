@@ -1,0 +1,4 @@
+[screencast]
+chooser_type=dmenu
+chooser_cmd=/home/glesas/.local/bin/pip-chooser
+max_fps=0

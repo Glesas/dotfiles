@@ -1,0 +1,105 @@
+#!/bin/sh
+# pip-chooser — portal-wlr dmenu chooser with a focused-window
+# shortcut for PiP thumbnails.
+#
+# Configure in ~/.config/xdg-desktop-portal-wlr/config:
+#   [screencast]
+#   chooser_type=dmenu
+#   chooser_cmd=/home/glesas/.local/bin/pip-chooser
+#
+# portal-wlr feeds the source list on stdin (lines like
+# "Window: <title> (<identifier>)" / "Monitor: <name> <desc>")
+# and takes back exactly one line verbatim.
+#
+# pip-window (focused mode) creates
+# $XDG_RUNTIME_DIR/pip/chooser-focused containing its pid before
+# its portal Start and removes it on response. While that flag
+# is fresh (<120s) and the pid is alive, this script finds the
+# currently active window (wlrctl toplevel find state:active —
+# labwc reports it via zwlr-foreign-toplevel) and returns the
+# matching stdin line: no chooser UI, no synthetic keystrokes.
+# In every other case (screen-share from a browser, stale flag,
+# no active match) it falls through to the plain fuzzel picker,
+# i.e. the previous default behaviour.
+#
+# Decisions are appended to $XDG_RUNTIME_DIR/pip/chooser.log.
+
+set -u
+
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+FLAG="$RUN/pip/chooser-focused"
+PICK="$RUN/pip/chooser-pick"
+LOG="$RUN/pip/chooser.log"
+
+input=$(cat)
+
+log_line() {
+  printf '%s\n' "$1" >> "$LOG" 2>/dev/null || true
+}
+
+active_title() {
+  timeout 3 wlrctl toplevel list 2>/dev/null | while IFS= read -r line; do
+    app=${line%%:*}
+    title=${line#*: }
+    if timeout 2 wlrctl toplevel find "app_id:$app" "title:$title" state:active 2>/dev/null; then
+      printf '%s' "$title"
+      break
+    fi
+  done
+}
+
+chosen=""
+
+if [ -f "$FLAG" ]; then
+  pid=$(cat "$FLAG" 2>/dev/null || true)
+  now=$(date +%s)
+  mtime=$(stat -c %Y "$FLAG" 2>/dev/null || echo 0)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ $((now - mtime)) -lt 120 ]; then
+    if [ -f "$PICK" ]; then
+      # Debug/automation override: pick the first window whose title
+      # contains the substring in chooser-pick (see docs §9).
+      pat=$(cat "$PICK" 2>/dev/null || true)
+      [ -n "$pat" ] && chosen=$(printf '%s\n' "$input" | while IFS= read -r line; do
+        case "$line" in
+          "Window: "*"$pat"*)
+            printf '%s' "$line"
+            break
+            ;;
+        esac
+      done)
+      [ -n "$chosen" ] && log_line "pick '$pat' -> $chosen"
+      [ -z "$chosen" ] && log_line "pick '$pat' -> no match"
+    fi
+  fi
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ $((now - mtime)) -lt 120 ] && [ -z "$chosen" ]; then
+    atitle=$(active_title)
+    if [ -n "$atitle" ]; then
+      chosen=$(printf '%s\n' "$input" | while IFS= read -r line; do
+        case "$line" in
+          "Window: "*)
+            t=$(printf '%s' "$line" | sed -E 's/^Window: //; s/ \([0-9a-f]+\)$//')
+            if [ "$t" = "$atitle" ]; then
+              printf '%s' "$line"
+              break
+            fi
+            ;;
+        esac
+      done)
+      [ -n "$chosen" ] && log_line "auto: active='$atitle' -> $chosen"
+      [ -z "$chosen" ] && log_line "fallback: no line for active='$atitle'"
+    else
+      log_line "fallback: no active window found"
+    fi
+  else
+    log_line "fallback: stale/dead flag pid='$pid' age=$((now - mtime))"
+  fi
+else
+  log_line "fallback: no flag (not a focused PiP request)"
+fi
+
+if [ -n "$chosen" ]; then
+  printf '%s\n' "$chosen"
+  exit 0
+fi
+
+printf '%s\n' "$input" | fuzzel -d -l 10 -p 'Select a source to share:'

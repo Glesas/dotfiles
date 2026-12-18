@@ -66,12 +66,17 @@ class Tool:
         mon_w, mon_h = geo.width, geo.height
 
         initial = None
+        # True while the selection is untouched-fullscreen (default
+        # or via F/Fullscreen button): such captures are skipped
+        # entirely (previous custom area stays remembered).
+        self.from_fullscreen = False
         if self.recording and os.path.exists(REC_REGION_FILE):
             initial = parse_region(open(REC_REGION_FILE).read())
         if initial is None and os.path.exists(REGION_FILE):
             initial = parse_region(open(REGION_FILE).read())
         if initial is None:
             initial = [0, 0, mon_w * self.scale, mon_h * self.scale]
+            self.from_fullscreen = True
         # buffer coords -> logical coords for drawing
         self.rect = [int(v / self.scale) for v in initial]
         self.mon_w, self.mon_h = mon_w, mon_h
@@ -163,7 +168,7 @@ class Tool:
         self.capture_btn.connect("clicked", lambda _b: self._choose())
 
         fullscreen_btn = Gtk.Button(label="⛶ Fullscreen")
-        fullscreen_btn.connect("clicked", lambda _b: self._set_fullscreen())
+        fullscreen_btn.connect("clicked", lambda _b: self._fullscreen_shot())
 
         for w in (self.img_btn, self.gif_btn, self.capture_btn, fullscreen_btn):
             w.set_can_focus(False)
@@ -176,12 +181,26 @@ class Tool:
         self.win.connect("delete-event", lambda _w, _e: self._cancel())
         self._set_mode(self.mode)
 
+    def _fullscreen_shot(self):
+        """F / Fullscreen button: capture the whole screen NOW.
+
+        No selection state is entered and nothing is confirmed: the
+        frozen frame is returned as a dedicated "image-full" result
+        that wrappers save without touching the remembered custom
+        area. While a GIF recording stop is pending, F only selects
+        the fullscreen rect for the stop region instead.
+        """
+        self._set_fullscreen()
+        if not self.recording:
+            self._choose()
+
     def _set_fullscreen(self):
         alloc = self.area.get_allocation()
         # Extend past the drawing area's top edge by the Waybar offset so
         # the capture includes the top panel (frozen frame has those pixels).
         self.rect = [0, -self.offset_y, alloc.width,
                      alloc.height + self.offset_y]
+        self.from_fullscreen = True
         self.drag_mode = None
         self.area.queue_draw()
         self._update_info()
@@ -296,6 +315,8 @@ class Tool:
             return False
         px, py = int(event.x), int(event.y)
         self.drag_mode = self._hit(px, py)
+        if self.drag_mode != "move":
+            self.from_fullscreen = False
         self.drag_start = (px, py)
         self.rect_start = list(self.rect)
         self.prev_rect = list(self.rect)
@@ -359,7 +380,7 @@ class Tool:
         elif kv == Gdk.KEY_Tab:
             self._set_mode("gif" if self.mode == "image" else "image")
         elif kv in (ord("f"), ord("F")):
-            self._set_fullscreen()
+            self._fullscreen_shot()
         elif kv in (ord("g"), ord("G")):
             self._set_mode("gif")
         elif kv in (ord("i"), ord("I")):
@@ -371,6 +392,11 @@ class Tool:
         return f"{bx[0]},{bx[1]} {bx[2]}x{bx[3]}"
 
     def _save_region(self):
+        if self.from_fullscreen:
+            # Fullscreen (default or F/button) captures are skipped:
+            # neither overwrite nor clear the remembered custom area,
+            # so the next open restores the last custom selection.
+            return
         try:
             os.makedirs(os.path.dirname(REGION_FILE), exist_ok=True)
             with open(REGION_FILE, "w") as f:
@@ -385,6 +411,8 @@ class Tool:
             self.result = "gif-stop"
         elif self.mode == "gif":
             self.result = f"gif-start {region}"
+        elif self.from_fullscreen:
+            self.result = f"image-full {self.frame_path}"
         else:
             self.result = f"image {region} {self.frame_path}"
         self.win.destroy()

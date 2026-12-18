@@ -37,7 +37,10 @@ for p in \
   .config/wal/templates/mako.conf \
   .config/libinput-gestures.conf \
   .config/xdg-desktop-portal/labwc-portals.conf \
+  .config/xdg-desktop-portal-wlr/config \
   .config/gtk-3.0/settings.ini \
+  .config/swaylock/config \
+  .local/share/xdg-desktop-portal/portals/wlr.portal \
   .config/background \
   .local/bin/clipboard-add \
   .local/bin/clipboard-topbar \
@@ -47,6 +50,10 @@ for p in \
   .local/bin/import-gnome-clip-pins.py \
   .local/bin/launcher \
   .local/bin/mouse45 \
+  .local/bin/hotcorner-pip \
+  .local/bin/pip-toggle \
+  .local/bin/pip-window \
+  .local/bin/pip-chooser \
   .local/bin/power-menu \
   .local/bin/quick-menu \
   .local/bin/quick-menu.fuzzel.bak \

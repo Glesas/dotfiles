@@ -1,0 +1,75 @@
+#!/bin/sh
+# pip-toggle — create/remove WTMB-style PiP thumbnails (pip-window).
+#
+# Modes:
+#   (no args)      Focused-window PiP (portal WINDOW capture): the
+#                  chooser script (pip-chooser) auto-selects the
+#                  currently focused window — no picker UI, like
+#                  WTMB's createThumbnail on the focused window.
+#                  Unlimited thumbnails; remove via the thumbnail
+#                  itself (middle-click / hover ✕).
+#   --new          Same as no args (kept for explicitness).
+#   --select-window
+#                  Portal WINDOW capture with the normal fuzzel
+#                  picker (PIP_FOCUSED=0) — pick any window.
+#   --all-off      Close every thumbnail.
+#   --select       Region-mirror mode with a fresh slurp selection.
+#   PIP_REGION=... Region-mirror mode toggle for that exact region
+#                  (legacy fallback when portal/GStreamer unavailable;
+#                  region remembered in ~/.cache/pip-window/region).
+#
+# The hotcorner-pip daemon executes this (no args) on a bottom-right
+# cursor corner hit.
+set -u
+
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+PIP_DIR="$RUN/pip"
+REGION_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/pip-window/region"
+mkdir -p "$PIP_DIR"
+# pip-window output goes to a log (not /dev/null) so portal failures
+# are diagnosable; tail -f ~/.cache/pip-window/pip-toggle.log
+LOG="${XDG_CACHE_HOME:-$HOME/.cache}/pip-window/pip-toggle.log"
+mkdir -p "$(dirname "$LOG")"
+
+kill_pidfile() {
+  pid=$(cat "$1" 2>/dev/null || true)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  kill "$pid" 2>/dev/null
+}
+
+if [ "${1:-}" = "--all-off" ]; then
+  for pidfile in "$PIP_DIR"/*.pid; do
+    [ -f "$pidfile" ] || continue
+    kill_pidfile "$pidfile" || true
+  done
+  exit 0
+fi
+
+# --- Region-mirror mode (explicit selection or PIP_REGION env) ---
+if [ "${1:-}" = "--select" ] || [ -n "${PIP_REGION:-}" ]; then
+  region="${PIP_REGION:-}"
+  if [ -z "$region" ]; then
+    region=$(slurp 2>/dev/null) || exit 0
+    [ -n "$region" ] || exit 0
+    mkdir -p "$(dirname "$REGION_FILE")"
+    printf %s "$region" > "$REGION_FILE"
+  fi
+  id=$(printf %s "$region" | md5sum | cut -c1-16)
+  pidfile="$PIP_DIR/$id.pid"
+  if [ -f "$pidfile" ] && kill_pidfile "$pidfile"; then
+    exit 0
+  fi
+  rm -f "$pidfile"
+  PIP_ID="$id" PIP_REGION="$region" PIP_FOCUSED=1 \
+    setsid -f "$HOME/.local/bin/pip-window" >>"$LOG" 2>&1 </dev/null
+  exit 0
+fi
+
+# --- Portal mode: focused (default) or picker (--select-window) ---
+focused=1
+[ "${1:-}" = "--select-window" ] && focused=0
+
+id=$(printf %s "$(date +%s%N)-$$" | md5sum | cut -c1-16)
+PIP_ID="$id" PIP_FOCUSED="$focused" \
+  setsid -f "$HOME/.local/bin/pip-window" \
+  >>"$LOG" 2>&1 </dev/null

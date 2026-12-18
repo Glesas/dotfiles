@@ -82,6 +82,7 @@ Bar / notifications / launcher:
 | `~/.config/mako/config` | **Symlink** → `~/.cache/wal/mako.conf` (black/red, top-center) |
 | `~/.config/fuzzel/fuzzel.ini` | **Symlink** → `~/.cache/wal/fuzzel.ini` (black bg, red selection, 🐼 prompt) |
 | `~/.config/xdg-desktop-portal/labwc-portals.conf` | `default=wlr;gtk`, Secret=gnome-keyring |
+| `~/.config/swaylock/config` | dark Funky Panda lock theme (bg `#101010`, red ring) — replaces swaylock's default white/gray |
 
 User scripts (`~/.local/bin/`, all executable):
 
@@ -102,6 +103,8 @@ User scripts (`~/.local/bin/`, all executable):
 | `idle-watch` | playback idle-inhibitor daemon: MPRIS Playing or screen-change (topbar-excluded) → F13 tap every 20s so swayidle doesn't dim/lock mid-video (§10) |
 | `launcher` | app-drawer wrapper (Super/Super+A/Alt+F2/XF86Search in rc.xml): spawns temporary overlay Waybar + fuzzel, kills overlay when fuzzel exits (§5) |
 | `mouse45` | evdev/uinput Mouse4/Mouse5 (BTN_SIDE/BTN_EXTRA) injector for the 3-finger back/forward gesture; needs `input` group (§9) |
+| `hotcorner-pip` | bottom-right touchpad hot-corner daemon → focused-window PiP (§9) |
+| `pip-toggle` / `pip-window` / `pip-chooser` | WTMB-style PiP thumbnails: toggle/mode script, live portal-capture thumbnail (GStreamer pipewiresrc→videoscale→appsink), flag-gated portal-wlr chooser that auto-picks the focused window (§9) |
 | `import-gnome-clip-pins.py` | one-off GNOME-cache rescue (already run; kept for reference) |
 | `start-audio` | **pre-existing** PipeWire/WirePlumber starter — not ours, keep |
 
@@ -482,6 +485,126 @@ launches it conditionally). In a gamescope/tty2 session the daemon gets
 no events (elogind revokes devices from the inactive session) — by
 design, no phantom workspace switches mid-game.
 
+**Hot corner + WTMB-style PiP** (`hotcorner-pip` daemon + `pip-toggle`
++ `pip-window` + `pip-chooser`, mimicking G-dH's WTMB GNOME
+extension): moving the *cursor* into the screen's bottom-right corner
+(invisible 16×16 layer-shell surface, OVERLAY, any pointer device)
+executes `pip-toggle` (no args = focused window; `--select-window` =
+pick any window; `--all-off` = close all; `--select` = region mirror).
+A thumbnail is a dedicated **undecorated layer-shell overlay window**
+(no titlebar, red border, hover ✕ button) showing a live clone of the
+focused window captured via the **xdg screencast portal** (WINDOW
+source, PipeWire → GStreamer `pipewiresrc → videoconvert → videoscale
+→ appsink` at native size; the UI scales frames to the thumbnail).
+
+*Window selection*: `~/.config/xdg-desktop-portal-wlr/config` sets
+`chooser_type=dmenu`, `chooser_cmd=~/.local/bin/pip-chooser`,
+`max_fps=0` (0 = uncapped; portal-wlr sends a frame on every window
+damage, so the PiP matches a 60 Hz window at 60 fps). `pip-chooser` is a flag-gated chooser: while
+`$XDG_RUNTIME_DIR/pip/chooser-focused` exists (written by pip-window
+for `PIP_FOCUSED=1`, the default) it asks `wlrctl toplevel list` for
+the `state:active` window and returns that exact portal entry — no
+picker UI, no synthetic keystrokes. Without the flag (or with
+`PIP_FOCUSED=0`, i.e. `pip-toggle --select-window`) it falls back to
+`fuzzel --dmenu`. Restart portal-wlr after config changes
+(`pkill -x xdg-desktop-portal-wlr`; it respawns on the next capture).
+
+*Controls*: scroll = resize, Shift+scroll = opacity ±7 %,
+Ctrl+scroll = fine resize, **drag = move** (1:1), middle-click =
+remove, right-click = toggle hover-preview (hover 400 ms → enlarge
+to capture size, leave → restore; WTMB default off), double-click =
+manual preview toggle, Ctrl+left-click = reset size, hover ✕ closes.
+Unlimited thumbnails; each is an instance id. Size + opacity +
+LEFT/TOP margins are remembered in `~/.cache/pip-window/<id>.geom`
+(v2 format `2:WxH@OPACITY@ML,MT`; v1 bottom-right-margin files are
+migrated). Thumbnail auto-closes on capture EOS/bus error (source
+window gone).
+
+*Drag implementation*: GTK3/Wayland does **not** report root/screen
+coordinates — `event.x_root/y_root` are the surface-local ones (a
+probe press inside a window at margin 1528,856 logged root 308,104).
+Using those as deltas moves the window, which changes the local
+coords, which changes the next delta → oscillation and trailing
+behind the pointer. The rewrite uses only surface-local coords with
+the identity `pointer = applied_margin + local` (with LEFT/TOP
+anchors the margin *is* the surface origin):
+
+`target_margin = applied_margin + local − grab_local`
+
+committed immediately on each motion (plus `queue_draw()` so the
+margin is committed now, not at the next video frame). This tracks
+the pointer exactly with no feedback loop; verified numerically with
+synthetic pointer drags (`dotool`): final margins = pointer − grab
+offset, monotonic path, no drift. Do not reintroduce `x_root` here.
+Scroll accumulates steps (wheel notches arrive in bursts, touchpad
+deltas are fractional) and applies them at most every 50 ms instead
+of dropping events inside the cooldown. Size clamps preserve aspect
+through every limit (absolute cap, then fit-the-screen): growing
+past the screen grows to a full-screen fit at the source aspect
+(e.g. 1904×1042 for a 1920×1050 source) and margins auto-move to
+keep it contained — dimensions are never clamped independently.
+
+*Fallback backend*: `pip-toggle --select` / `PIP_REGION=...` mirrors
+a *screen region* via `wf-recorder -c rawvideo` into a FIFO (NUT
+container — Matroska rejects raw RGB) → ffmpeg → raw RGBA frames
+(per-region toggle identity, remembered in
+`~/.cache/pip-window/region`).
+
+*Portal gotchas found the hard way*: (1) Void's xdg-desktop-portal
+1.22 registers its object at lowercase
+`/org/freedesktop/portal/desktop`; (2) the stock `wlr.portal` has
+`UseIn=wlroots;sway;...` without `labwc`, so the frontend never
+registers ScreenCast under labwc — fixed by a user copy at
+`~/.local/share/xdg-desktop-portal/portals/wlr.portal` (in dotfiles)
+adding `labwc`, plus correct interface keys in `labwc-portals.conf`;
+restart the frontend (`pkill -x xdg-desktop-portal`) after changing
+either; (3) portal-wlr sometimes rejects `Start` with "Invalid
+session" — pip-window retries it boundedly; (4) portal calls from
+processes launched via `sg`/`newgrp` are denied (gid/dumpability) —
+pip-window drops egid back to rgid and re-sets dumpable. (5) If the
+wlr backend died (e.g. killed for a config change), the frontend
+xdg-desktop-portal may cache the dead backend list: `CreateSession`
+then fails with `UnknownMethod: No such interface
+"org.freedesktop.portal.ScreenCast"` and the hot corner appears
+dead (pip-window exits instantly; its output now lands in
+`~/.cache/pip-window/pip-toggle.log`). Restart **both**
+(`pkill -x xdg-desktop-portal-wlr; pkill -x xdg-desktop-portal`);
+both respawn on the next capture. (6) Zen
+popups broke after `wlr-randr --off/--on`; DPMS must use `wlopm`
+(§14 gotcha #21). `PIP_DEBUG=1` logs portal/scroll/drag/frame size
+and a `frames rx=… tx=… qsize=…` line every 2 s (on the 60 Hz
+panel an animating window shows `rx=120 tx=120`). The UI is woken
+by `GLib.idle_add` from the frame handoff (no polling timer), so
+every captured frame is presented on the next compositor vblank.
+
+*Resize + capture pipeline*: the capture pipeline
+(`pipewiresrc → videoconvert → videoscale → capsfilter → appsink`)
+always negotiates **native size** (capsfilter sets format RGBA only,
+no width/height); the UI scales each frame to the thumbnail size.
+Two hard-won reasons: (1) changing caps on a *playing* pipewiresrc
+stream stalls it to ~7 fps; (2) even a fresh pipeline with fixed
+thumbnail-size caps fails negotiation against some portal nodes
+(Zen's node: `error set output format: -22 (Invalid argument)`) and
+re-fails on every source reconfigure. Native negotiation always
+succeeds, resizes are instant (no rebuild), and a source aspect
+change (fullscreen toggle) is followed automatically (thumbnail
+height recomputed from the new frame size, width unchanged).
+*Stream-stall watchdog*: a source reconfigure (Zen fullscreen
+enter/exit, Ghostty maximize) can also leave the PipeWire stream
+silently delivering zero frames — no EOS, no bus ERROR, frozen
+last frame until a manual resize rebuilt the pipeline. A 1 s
+watchdog therefore rebuilds the pipeline when no frame arrived for
+≥ 3 s, but only if the current pipeline had delivered ≥ 20 frames
+(a genuinely active source; truly static windows send almost none
+and must not rebuild-loop) or at most once per 30 s otherwise.
+Bus ERRORs similarly rebuild the pipeline (≤ 5 consecutive,
+counter resets on the first good frame) instead of closing the
+thumbnail — that covers transient `target not found` at stream
+re-creation. EOS (source window destroyed) still closes the PiP.
+Cost of native capture: the UI thread copies + pixbuf-scales
+full-size frames (~20 % CPU measured for a 60 fps 800×600 source;
+more for 1080p60 video, in exchange for never stalling).
+
 `~/Projects/trackpoint-stick.py` (manual only, never autostarted):
 grabs a TrackPoint evdev node (hardcoded `/dev/input/event10` — verify
 by name after hardware changes) and relays it as a virtual gamepad/mouse.
@@ -515,8 +638,15 @@ zcfan runit services also present from before.
 **Idle/lock/suspend** is `swayidle` from autostart (swayidle 1.9 syntax:
 `before-sleep`/`lock` events go *after* the timeouts — the old `before`
 keyword exits 255 instantly): dim to 30% at 150s (brightnessctl save/
-restore), lock at 300s (`swaylock -f`, PAM via `/etc/pam.d/swaylock`),
-suspend at 900s *only on battery* (AC check wrapper) or 1500s on AC,
+restore), **screen off at 295s** (`wlopm --off eDP-1`, resume `--on` —
+true DPMS; switched from `wlr-randr --off`/`--on` 2026-12-17 because
+output reconfiguration breaks Firefox/Zen Wayland popups, §14.21),
+lock at 300s (`swaylock -f`, PAM via `/etc/pam.d/swaylock` — locking
+after screen-off means the lock UI never stares at a bright screen),
+suspend at **900s on AC and battery alike** (changed 2026-12-17 from
+battery-only 900s / AC 1500s, at user request; previously the lock
+screen was swaylock's default white/gray — now themed dark panda-red
+via `~/.config/swaylock/config`, verified nested in gamescope).
 `before-sleep`+`lock` events also lock. Lid/power-button are elogind's
 domain (`/etc/elogind/logind.conf` — power button was set to *nothing*
 in GNOME; verify `HandlePowerKey`/`HandleLidSwitch` there if they
@@ -743,6 +873,32 @@ polls are the only always-on additions beyond the DE core).
     first and schedule the close, not the other way round (bug:
     Audio/Tailscale/Wi-Fi-networks buttons closed the panel and
     launched nothing).
+20. **`labwc --reconfigure` needs `LABWC_PID`** in the environment;
+    from shells that lack it (e.g. a fresh AI/tool shell after reboot)
+    it fails with `[ERROR] LABWC_PID not set` and applies nothing.
+    Use `LABWC_PID=$(pgrep -x labwc) labwc --reconfigure` or SIGHUP
+    the labwc pid directly.
+21. **Firefox/Zen Wayland popups invisible (created 1×1) after an
+    output toggle** (found 2026-12-17): bookmark panel (Ctrl+D), the
+    `…` app menu and the Ctrl+Tab preview silently never appear —
+    `WAYLAND_DEBUG=1` shows the real popup ending up
+    `xdg_popup.configure(x, y, 1, 1)` and being destroyed in ms
+    (Mozilla bugs 2033358/2041556; Zen 1.19.13b reproduces it).
+    Trigger: `wlr-randr --output eDP-1 --off`/`--on` — exactly what
+    swayidle did at 295s until 2026-12-17 (suspend, VT-switch and
+    `display-cycle` modesets can presumably do it too). A fresh Zen
+    process works until its first output toggle; restarting Zen
+    clears the corrupted state until the next toggle. Neither
+    `labwc --reconfigure` nor a same-mode `wlr-randr --mode` heals a
+    running instance (both send no `wl_output` events — verified),
+    and `widget.wayland.fractional-scale.enabled=false` does **not**
+    prevent it in Zen 1.19 (A/B-verified in a throwaway profile).
+    **Fix adopted: idle screen-off via `wlopm --off/--on eDP-1`**
+    (true DPMS, no output reconfiguration; `wlopm` package installed
+    2026-12-17) in autostart — popups verified normal after DPMS
+    cycles. An already-corrupted Zen process still needs one
+    restart. Fallback if DPMS ever fails: `MOZ_ENABLE_WAYLAND=0`
+    (XWayland — the user prefers native Wayland, which now works).
 
 ## 15. Maintenance procedures
 
