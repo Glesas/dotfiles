@@ -391,6 +391,22 @@ _LS_IFACE, _LS_KEEP = _mk_interface(
      ("destroy", "", [])],
     [])
 
+# wp_cursor_shape_device_v1: set_shape(serial, shape); destroy.
+# wp_cursor_shape_manager_v1: get_device(id, pointer); destroy.
+_CSDEV_IFACE, _CSDEV_KEEP = _mk_interface(
+    "wp_cursor_shape_device_v1", 1,
+    [("set_shape", "uu", [0, 0]), ("destroy", "", [])], [])
+# Manager requests: destroy(0), get_pointer(1), get_tablet_tool_v2(2).
+_CSMGR_IFACE, _CSMGR_KEEP = _mk_interface(
+    "wp_cursor_shape_manager_v1", 1,
+    [("destroy", "", []),
+     ("get_pointer", "no",
+      [ctypes.addressof(_CSDEV_IFACE),
+       _iface_ptr("wl_pointer_interface")]),
+     ("get_tablet_tool_v2", "no",
+      [ctypes.addressof(_CSDEV_IFACE), 0])], [])
+SHAPE_DEFAULT, SHAPE_POINTER = 1, 4
+
 LAYER_TOP, LAYER_OVERLAY = 2, 3
 ANCHOR_TOP, ANCHOR_BOTTOM, ANCHOR_LEFT, ANCHOR_RIGHT = 1, 2, 4, 8
 KB_NONE, KB_EXCLUSIVE = 0, 2
@@ -794,6 +810,10 @@ class WaylandPanel:
         self.keyboard = None
         self.cursor_img = None
         self.cursor_buf = None
+        self.cursor_shape_mgr = None
+        self.cursor_device = None
+        self._ptr_serial = 0
+        self._cur_shape = None
         self.cursor_hot = (0, 0)
         self._ptr_surface = None
         self._keep = []
@@ -826,6 +846,8 @@ class WaylandPanel:
                 want = (_iface_ptr("wl_seat_interface"), 5)
             elif iface_s == "wl_output":
                 want = (_iface_ptr("wl_output_interface"), 4)
+            elif iface_s == "wp_cursor_shape_manager_v1":
+                want = (ctypes.addressof(_CSMGR_IFACE), 1)
             elif iface_s == "zwlr_layer_shell_v1":
                 want = (ctypes.byref(_LS_IFACE), 5)
                 want = (ctypes.addressof(_LS_IFACE), 5)
@@ -850,6 +872,8 @@ class WaylandPanel:
             elif iface_s == "wl_output":
                 if not getattr(self, "output", None):
                     self.output = ptr
+            elif iface_s == "wp_cursor_shape_manager_v1":
+                self.cursor_shape_mgr = ptr
             elif iface_s == "zwlr_layer_shell_v1":
                 self.layer_shell = ptr
 
@@ -877,6 +901,11 @@ class WaylandPanel:
 
     def _load_cursor(self):
         try:
+            # NOTE: load with "default"/24: specifying the session
+            # theme+size here made libwayland-cursor create a pool
+            # the server rejects (invalid create_pool size), which
+            # poisons the display. This path is only a fallback --
+            # cursor-shape (compositor-rendered) is primary.
             theme = _wl_cursor.wl_cursor_theme_load(b"default", 24,
                                                     self.shm)
             cur = _wl_cursor.wl_cursor_theme_get_cursor(theme, b"left_ptr")
@@ -1031,9 +1060,33 @@ class WaylandPanel:
         if caps & 2:
             self.keyboard = ctor(self.seat, 1, KIFACE)
             self._kbd_listeners()
+        if caps & 1 and getattr(self, "cursor_shape_mgr", None):
+            try:
+                self.cursor_device = _marshal_array_ctor(
+                    self.cursor_shape_mgr, 1, _CSDEV_IFACE,
+                    [0, self.pointer])
+                _dbg('cursor device', self.cursor_device)
+            except Exception:
+                self.cursor_device = None
 
     # -- listeners --
+    def _set_shape(self, shape):
+        """Set cursor shape via wp_cursor_shape_device_v1 if bound
+        (compositor renders its own themed cursor); else fall back
+        to the wl_pointer.set_cursor surface path."""
+        self._cur_shape = shape
+        dev = getattr(self, "cursor_device", None)
+        _dbg('set_shape', shape, 'dev', dev, 'serial', self._ptr_serial)
+        if dev and self._ptr_serial:
+            _marshal(dev, 0, ctypes.c_uint(self._ptr_serial),
+                     ctypes.c_uint(shape))
+            return True
+        return False
+
     def _set_cursor(self, serial):
+        self._ptr_serial = serial
+        if self._set_shape(SHAPE_DEFAULT):
+            return
         surf = getattr(self, "cursor_surf", None)
         if surf and self.cursor_buf:
             w, h = getattr(self, "cursor_size", (24, 24))
@@ -1082,9 +1135,13 @@ class WaylandPanel:
                 app.hover = new_hover
                 if s:
                     app.active = s["key"]
+                # (hover shape change omitted: set_shape needs a fresh
+                # enter serial; reusing the enter serial is rejected
+                # by wlroots on the second call)
                 self._redraw_soft()
 
         def button(data, proxy, serial, time_, btn, state):
+            self._ptr_serial = serial
             if btn != BTN_LEFT:
                 return
             if getattr(self, "_ptr_surface", None) != self.panel_surf:
