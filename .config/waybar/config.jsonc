@@ -32,15 +32,15 @@
   },
 
   "custom/tailscale": {
-    "exec": "/home/glesas/.local/bin/waybar-tailscale",
+    "exec": "waybar-tailscale",
     "interval": 10,
     "return-type": "json",
     "tooltip": true,
-    "on-click": "/home/glesas/.local/bin/tailscale-menu"
+    "on-click": "tailscale-menu"
   },
 
   "custom/media": {
-    "exec": "/home/glesas/.local/bin/waybar-media",
+    "exec": "waybar-media",
     "exec-if": "playerctl status",
     "return-type": "json",
     "interval": 3,
@@ -82,7 +82,7 @@
     "format": "🔋 {capacity}%",
     "format-charging": "🔋 {capacity}% +",
     "tooltip-format": "{timeTo}\nCapacity: {capacity}%\nClick: quick settings",
-    "on-click": "/home/glesas/.local/bin/quick-menu"
+    "on-click": "quick-menu"
   },
 
   "clock": {
@@ -99,10 +99,10 @@
   },
 
   "custom/clipboard": {
-    "exec": "/home/glesas/.local/bin/clipboard-topbar",
+    "exec": "clipboard-topbar",
     "interval": 5,
     "return-type": "json",
     "tooltip": true,
-    "on-click": "setsid /home/glesas/.local/bin/clipboard-widget >/dev/null 2>&1 &"
+    "on-click": "setsid clipboard-widget >/dev/null 2>&1 &"
   }
 }

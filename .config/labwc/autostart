@@ -3,11 +3,15 @@
 # Steam autostarted; rc.xml window rule (*steam* -> SendToDesktop
 # to="2" follow="no") places it on workspace 2 without switching.
 
-swaybg -i ~/.config/background -m fill &
+command -v swaybg >/dev/null 2>&1 && swaybg -i ~/.config/background -m fill &
 # NB: explicit -c/-s — /etc/xdg/waybar/config.jsonc (Void's shipped sway-oriented
 # example) otherwise shadows ~/.config/waybar/config.json in Waybar's search.
-waybar -c ~/.config/waybar/config.jsonc -s ~/.config/waybar/style.css &
-mako &
+# On Arch there is no such shadow file, but explicit paths work either way.
+# If the bar does not appear: run `waybar -c ~/.config/waybar/config.jsonc
+# -s ~/.config/waybar/style.css` in a terminal — it prints config/CSS errors.
+command -v waybar >/dev/null 2>&1 && \
+  waybar -c ~/.config/waybar/config.jsonc -s ~/.config/waybar/style.css &
+command -v mako >/dev/null 2>&1 && mako &
 
 # Idle timeline: dim 150s -> screen off 295s -> lock 300s -> suspend
 # 900s (15 min, AC and battery alike). Locking AFTER the screen goes
@@ -20,7 +24,7 @@ mako &
 # reconfigure the output. Fixed 2026-12-17; see maintenance doc §14.)
 # swayidle 1.9: lock-before-suspend is "before-sleep" (after the timeouts),
 # and "lock" responds to logind/elogind lock-session requests.
-swayidle -w \
+command -v swayidle >/dev/null 2>&1 && swayidle -w \
   timeout 150 'brightnessctl -s set 30%' resume 'brightnessctl -r' \
   timeout 295 'wlopm --off eDP-1' resume 'wlopm --on eDP-1' \
   timeout 300 'swaylock -f' \
@@ -52,21 +56,30 @@ command -v libinput-gestures >/dev/null 2>&1 && libinput-gestures &
 
 # Clipboard: session recorder (persistent 5MB cache in ~/.cache;
 # pins persist separately via clipboard-widget) — replaces CopyQ/cliphist.
+# NOTE: clipboard-widget is NOT a daemon — it is the on-demand panel
+# (Waybar click / Super+V). The always-running part is the trio of
+# `wl-paste --watch clipboard-add` recorders below. Diagnose with:
+#   pgrep -af clipboard-add        # expect 3 wl-paste watchers
+#   ls ~/.cache/clipboard-widget/  # session.jsonl grows as you copy
+#   cat ~/.cache/clipboard-widget/add-error.log   # if recording fails
 clipdir="${XDG_CACHE_HOME:-$HOME/.cache}/clipboard-widget"
-mkdir -p "$clipdir/images"
-wl-paste --type text/plain --watch ~/.local/bin/clipboard-add text >/dev/null 2>&1 &
-wl-paste --type image/png --watch ~/.local/bin/clipboard-add png >/dev/null 2>&1 &
-wl-paste --type image/gif --watch ~/.local/bin/clipboard-add gif >/dev/null 2>&1 &
+pindir="${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-widget"
+mkdir -p "$clipdir/images" "$pindir/images"
+if command -v wl-paste >/dev/null 2>&1; then
+  wl-paste --type text/plain --watch ~/.local/bin/clipboard-add text >/dev/null 2>&1 &
+  wl-paste --type image/png --watch ~/.local/bin/clipboard-add png >/dev/null 2>&1 &
+  wl-paste --type image/gif --watch ~/.local/bin/clipboard-add gif >/dev/null 2>&1 &
+fi
 
 # Night light 22:00-07:00 @ 2700K (GNOME gsd-color equivalent)
-wlsunset -t 2700 -T 6500 -S 07:00 -s 22:00 &
+command -v wlsunset >/dev/null 2>&1 && wlsunset -t 2700 -T 6500 -S 07:00 -s 22:00 &
 
 # Tray applets formerly via XDG autostart
-blueman-applet &
-nm-applet &
+command -v blueman-applet >/dev/null 2>&1 && blueman-applet &
+command -v nm-applet >/dev/null 2>&1 && nm-applet &
 
 # GPU Screen Recorder tray/UI (was ~/.config/autostart/gpu-screen-recorder.desktop)
-gsr-ui launch-hide-announce &
+command -v gsr-ui >/dev/null 2>&1 && gsr-ui launch-hide-announce &
 
 # Steam (window rule in rc.xml sends it to workspace 2, no focus switch)
-steam &
+command -v steam >/dev/null 2>&1 && steam &

@@ -46,7 +46,7 @@
    GNOME is not your disk problem.
 2. **Fingerprint binds are currently broken.** The runit service
    `/etc/sv/fp-fingerkeys/run` executes
-   `/home/glesas/Projects/fp-fingerkeys.py`, which does not exist (the file
+   `~/Projects/fp-fingerkeys.py`, which does not exist (the file
    lives in `~/Projects/fp-trackpad-binds/`). Log shows a fail-loop
    (“three failed starts; power-cycling the fingerprint reader”, every few
    seconds). Only `runsv`+`svlogd` are running, no python child. Same stale
@@ -990,7 +990,8 @@ borders. Black + white + red, panda branding minimal:
   `wal -i <img> -n -t` into `~/.cache/wal/`. Live configs are **symlinks**
   to the rendered files: fuzzel.ini, mako config, and the theme file
   `~/.local/share/themes/FunkyPanda/labwc/themerc`. Waybar's style.css
-  `@import`s wal's `colors-waybar.css`. Re-running wal on a new wallpaper
+  originally `@import`ed wal's `colors-waybar.css` (now inlined; see
+arch-clean-install.md §4). Re-running wal on a new wallpaper
   re-skins labwc/fuzzel/mako/waybar in one go.
 - Labwc theme `FunkyPanda` (rc.xml `<theme><name>`): active border
   `#7d2528` 3px (was the white builtin), inactive `#2e2e2e`, titlebars

@@ -1,0 +1,23 @@
+/* Optional wal palette (exact current output for fp21.png).
+ * style.css deliberately does NOT @import this (a missing import makes
+ * GTK drop the whole stylesheet); style.css inlines the same values. */
+@define-color foreground #dedede;
+@define-color background #101010;
+@define-color cursor #dedede;
+
+@define-color color0 #101010;
+@define-color color1 #A74F5A;
+@define-color color2 #CD7A86;
+@define-color color3 #919090;
+@define-color color4 #AB9497;
+@define-color color5 #B1B1B1;
+@define-color color6 #D998A2;
+@define-color color7 #dedede;
+@define-color color8 #9b9b9b;
+@define-color color9 #A74F5A;
+@define-color color10 #CD7A86;
+@define-color color11 #919090;
+@define-color color12 #AB9497;
+@define-color color13 #B1B1B1;
+@define-color color14 #D998A2;
+@define-color color15 #dedede;

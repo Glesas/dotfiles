@@ -28,7 +28,7 @@ gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 HOME = os.path.expanduser("~")
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 LOCK_PATH = os.path.join(RUN, "quick-menu.lock")
 PID_PATH = os.path.join(RUN, "quick-menu.pid")
 BACKLIGHT = "/sys/class/backlight/intel_backlight"

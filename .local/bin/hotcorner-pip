@@ -24,7 +24,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gtk, GtkLayerShell  # noqa: E402
 
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 LOCK_PATH = os.path.join(RUN, "hotcorner-pip.lock")
 DEBUG = bool(os.environ.get("HOTCORNER_DEBUG"))
 TOGGLE = os.path.join(os.path.expanduser("~"), ".local/bin/pip-toggle")

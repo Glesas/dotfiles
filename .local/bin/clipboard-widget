@@ -28,14 +28,15 @@ gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gdk, GdkPixbuf, Gtk, GtkLayerShell, Pango  # noqa: E402
 
 HOME = os.path.expanduser("~")
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-SESS_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME",
-                                       os.path.join(HOME, ".cache")),
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+SESS_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME")
+                                       or os.path.join(HOME, ".cache"),
                         "clipboard-widget")
 SESS_FILE = os.path.join(SESS_DIR, "session.jsonl")
 SESS_IMGS = os.path.join(SESS_DIR, "images")
 PRIVATE_FLAG = os.path.join(SESS_DIR, "private")
-PIN_DIR = os.path.join(HOME, ".local", "share", "clipboard-widget")
+DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+PIN_DIR = os.path.join(DATA, "clipboard-widget")
 PIN_FILE = os.path.join(PIN_DIR, "pins.json")
 PIN_IMGS = os.path.join(PIN_DIR, "images")
 LOCK_PATH = os.path.join(RUN, "clipboard-widget.lock")
@@ -131,6 +132,10 @@ def thumb_pixbuf(path):
 class Widget:
     def __init__(self):
         self.pins = load_pins()
+        # Known state on a fresh account: the panel may be opened before
+        # any clipboard recorder has run, so create both stores here.
+        os.makedirs(SESS_IMGS, exist_ok=True)
+        os.makedirs(PIN_IMGS, exist_ok=True)
         # Catch window (created first = below): fullscreen transparent
         # layer; clicks landing on it close the panel.
         self.catch_win = Gtk.Window()

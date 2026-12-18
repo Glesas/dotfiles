@@ -57,7 +57,12 @@ portal chooser is our pip-chooser script, which returns the
 currently focused window via a flag file in
 $XDG_RUNTIME_DIR/pip/chooser-focused (no chooser UI, no
 synthetic keystrokes). PIP_FOCUSED=0 shows the normal fuzzel
-picker.
+picker. SelectSources requests WINDOW sources only (types=2), the
+returned node is verified with pw-cli before streaming: a physical
+camera node is refused, and a target node that does not exist aborts
+(capture is never started against an unknown id, which is what could
+let pipewiresrc fall back to the default source = the webcam).
+See docs/labwc/arch-clean-install.md §PiP webcam diagnostics.
 
 Fallback (PIP_REGION, used by pip-toggle --select): wf-recorder
 captures a screen region as rawvideo (NUT container) into a FIFO;
@@ -95,7 +100,7 @@ try:
 except (ValueError, ImportError):
     GtkLayerShell = None
 
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 PIP_ID = os.environ.get("PIP_ID") or uuid.uuid4().hex[:16]
 PIP_DIR = os.path.join(RUN, "pip")
 PIDFILE = os.path.join(PIP_DIR, "{}.pid".format(PIP_ID))
@@ -106,7 +111,7 @@ CHOOSER_PICK = os.path.join(PIP_DIR, "chooser-pick")
 REGION = os.environ.get("PIP_REGION", "")
 FOCUSED = os.environ.get("PIP_FOCUSED", "1") not in ("0", "")
 GEOM_FILE = os.path.join(
-    os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
     "pip-window", "{}.geom".format(PIP_ID))
 DEBUG = bool(os.environ.get("PIP_DEBUG"))
 
@@ -122,6 +127,51 @@ DEFAULT_MARGIN = 8         # gap from the screen edge
 def log(*args):
     if DEBUG:
         print("pip-window:", *args, file=sys.stderr, flush=True)
+
+
+def node_looks_like_camera(info):
+    """True only when pw-cli info clearly describes a physical camera.
+
+    NOTE: the xdg-desktop-portal-wlr screencast node is itself a
+    `Video/Source` node (node.name "xdg-desktop-portal-wlr",
+    media.name "xdpw-stream-*"), so media.class alone must NOT be
+    used. A camera has media.role=Camera and/or a v4l2 node name.
+    Accepts dict(props) or raw pw-cli text; pure, unit-testable."""
+    if isinstance(info, dict):
+        props = info
+    else:
+        props = {}
+        if not info:
+            return False
+        for line in info.splitlines():
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip().lstrip("*").strip()
+            v = v.strip().strip('"')
+            if k:
+                props[k] = v
+    name = props.get("node.name", "")
+    role = props.get("media.role", "")
+    klass = props.get("media.class", "")
+    if "xdg-desktop-portal" in name or "xdpw-stream" in props.get("media.name", ""):
+        return False
+    if role.lower() == "camera":
+        return True
+    if klass == "Video/Source" and name.startswith("v4l2_input"):
+        return True
+    return False
+
+
+def parse_pw_props(text):
+    """Parse `pw-cli info` property lines into a dict."""
+    props = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        props[k.strip().lstrip("*").strip()] = v.strip().strip('"')
+    return props
 
 
 def parse_region(text):
@@ -179,9 +229,11 @@ class PipWindow(Gtk.Application):
         self.ff = None
         self.gst_pipe = None
         self.gst_node = None
+        self.gst_expect = None       # portal node identity from pw-cli
         self.gst_gen = 0
         self.gst_target = None
         self.gst_retarget_id = None
+        self.gst_link_check_id = None
         self.portal_conn = None
         self.portal_session = None
         self.start_attempts = 0
@@ -801,33 +853,35 @@ class PipWindow(Gtk.Application):
                 pass
         self.portal_session = None
 
-    def _recover_stream(self):
-        """Recover a stalled stream. A fresh portal SESSION (new
-        node subscription) is what actually unsticks the duplicate-
-        frame stall (in-process pipeline rebuilds on the same node
-        do not); re-pick the ORIGINAL window by its captured title
-        via the chooser-pick override so the source cannot silently
-        switch to whatever happens to be focused at restart time.
-        Falls back to a plain pipeline rebuild without a title."""
-        if self.stop.is_set() or self.gst_node is None:
+    def _restart_capture(self, reason="recover"):
+        """Open a fresh portal session for the captured title.
+
+        Called when the old stream node is gone/changed (pipeline
+        rebuild must NOT reuse a stale id: pipewiresrc falls back to
+        the default video source = webcam) or when a stalled stream
+        needs a new node subscription."""
+        if self.stop.is_set():
             return
+        now = time.monotonic()
+        if now - self.last_restart_at < self.restart_backoff:
+            log("portal restart deferred ({}): backoff {:.0f}s".format(
+                reason, self.restart_backoff
+                - (now - self.last_restart_at)))
+            return
+        self.last_restart_at = now
+        self.portal_restarts += 1
+        if self.distinct_gen < 10:
+            # this restart is a shot in the dark (dup-flow or
+            # never-got-going stream): back off for the next one
+            self.restart_backoff = min(300.0, self.restart_backoff * 2)
+        log("portal restart #{} ({}): new session for {!r}".format(
+            self.portal_restarts, reason, (self.src_title or "")[:40]))
+        self._stop_gst()
+        self.gst_node = None
+        self.gst_expect = None
+        self._close_portal_session()
+        self.start_attempts = 0
         if FOCUSED and self.src_title:
-            now = time.monotonic()
-            if now - self.last_restart_at < self.restart_backoff:
-                return  # defer: previous restart(s) did not heal it
-            self.last_restart_at = now
-            self.portal_restarts += 1
-            if self.distinct_gen < 10:
-                # this restart is a shot in the dark (dup-flow or
-                # never-got-going stream): back off for the next one
-                self.restart_backoff = min(300.0,
-                                           self.restart_backoff * 2)
-            log("portal restart #{}: new session for {!r}".format(
-                self.portal_restarts, self.src_title[:40]))
-            self._stop_gst()
-            self.gst_node = None
-            self._close_portal_session()
-            self.start_attempts = 0
             try:
                 os.makedirs(PIP_DIR, exist_ok=True)
                 with open(CHOOSER_PICK, "w") as f:
@@ -835,9 +889,33 @@ class PipWindow(Gtk.Application):
                 self.pick_override = True
             except Exception:
                 pass
-            self._start_portal()
+        self._start_portal()
+
+    def _safe_rebuild(self, reason):
+        """Rebuild only if the portal node is still alive; if it has
+        vanished/changed, reopen the portal session instead."""
+        if self.stop.is_set() or self.gst_node is None:
+            return
+        if not self._build_gst(None):
+            log("rebuild refused ({}): target unusable -> new portal "
+                "session".format(reason))
+            self._restart_capture(reason)
+
+    def _recover_stream(self):
+        """Recover a stalled stream. A fresh portal SESSION (new
+        node subscription) is what actually unsticks the duplicate-
+        frame stall (in-process pipeline rebuilds on the same node
+        do not); re-pick the ORIGINAL window by its captured title
+        via the chooser-pick override so the source cannot silently
+        switch to whatever happens to be focused at restart time.
+        Without a title, a rebuild is only safe when the target node
+        is still the same portal node (verified in _build_gst)."""
+        if self.stop.is_set() or self.gst_node is None:
+            return
+        if FOCUSED and self.src_title:
+            self._restart_capture("stalled stream")
         else:
-            self._build_gst(None)
+            self._safe_rebuild("recover")
 
     def _start_portal(self):
         try:
@@ -949,6 +1027,47 @@ class PipWindow(Gtk.Application):
             streams = streams.unpack()
         node_id = streams[0][0]
         props = streams[0][1]
+        # --- webcam guard -------------------------------------------------
+        # SelectSources asks for WINDOW sources only (types=2), so the
+        # portal should never hand us a camera node. However
+        # pipewiresrc takes the node as `path` (deprecated) and, if the
+        # id is invalid/mismatched (serial vs object-id differences
+        # between PipeWire/GStreamer versions), it can connect to the
+        # DEFAULT video source — the webcam — lighting the LED even
+        # though no camera frames were requested. Defence: resolve and
+        # verify the node with pw-cli first; refuse a camera node and
+        # abort on an unknown id (never start a stream that could bind
+        # to the default source). Note the portal-wlr screencast node
+        # is itself a Video/Source node named xdg-desktop-portal-wlr,
+        # so media.class alone is NOT a camera indicator.
+        try:
+            node_id = int(node_id)
+        except (TypeError, ValueError):
+            log("portal stream node_id not numeric:", node_id)
+            self._shutdown()
+            return
+        if node_id <= 0:
+            log("portal stream node_id invalid:", node_id)
+            self._shutdown()
+            return
+        status, node_props = self._inspect_pw_node(node_id)
+        if status == "camera":
+            log("REFUSING stream node {}: it is a camera, not a "
+                "screencast window".format(node_id))
+            self._shutdown()
+            return
+        if status == "missing":
+            log("REFUSING unknown stream node {}: not in the PipeWire "
+                "graph (would risk default-source capture)".format(node_id))
+            self._shutdown()
+            return
+        # Identity used on every later pipeline rebuild so a recycled
+        # id (or the default source) can never be mistaken for our
+        # portal node.
+        self.gst_expect = {}
+        for key in ("node.name", "media.name", "object.serial"):
+            if node_props.get(key):
+                self.gst_expect[key] = node_props[key]
         if isinstance(props, dict):
             size = props.get("size")
             if isinstance(size, (tuple, list)) and len(size) == 2:
@@ -956,6 +1075,76 @@ class PipWindow(Gtk.Application):
         log("portal stream node", node_id, "src", self.src_w, self.src_h)
         self._adopt_source_size()
         self._start_gst(node_id)
+
+    def _inspect_pw_node(self, node_id, attempts=3):
+        """Inspect a PipeWire node id -> (status, props).
+
+        status: "ok", "camera", "missing" (not a live Node after
+        retries; id absent or recycled to a non-Node), "unchecked"
+        (pw-cli missing/failed; no reliable answer)."""
+        for attempt in range(attempts):
+            try:
+                r = subprocess.run(["pw-cli", "info", str(node_id)],
+                                   capture_output=True, text=True,
+                                   timeout=3)
+            except FileNotFoundError:
+                log("pw-cli not available; skipping node type check")
+                return ("unchecked", {})
+            except Exception as exc:
+                log("pw-cli info {} failed: {}".format(node_id, exc))
+                return ("unchecked", {})
+            out = r.stdout + r.stderr
+            if r.returncode == 0 and "PipeWire:Interface:Node" in out:
+                props = parse_pw_props(out)
+                log("pipewire node {}: name={!r} class={!r} role={!r} "
+                    "media.name={!r}".format(
+                        node_id, props.get("node.name", ""),
+                        props.get("media.class", ""),
+                        props.get("media.role", ""),
+                        props.get("media.name", "")))
+                if node_looks_like_camera(props):
+                    return ("camera", props)
+                return ("ok", props)
+            if attempt + 1 < attempts:
+                time.sleep(0.15)
+        return ("missing", {})
+
+    def _check_portal_node(self, node_id):
+        """Classify the portal's stream node: ok | camera | missing |
+        unchecked. Kept as a thin wrapper for tests/callers."""
+        status, _props = self._inspect_pw_node(node_id)
+        return status
+
+    def _verify_gst_target(self, node_id):
+        """Refuse to build pipewiresrc unless the original node is
+        still live. Verified empirically: `pipewiresrc path=<bogus>`
+        links to the DEFAULT video source (webcam) and streams it;
+        autoconnect=False prevents that but also kills legitimate
+        negotiation (zero frames), and target-object alone does not
+        stop the default-source fallback. So we must never start a
+        pipeline against a stale/recycled node id: check id exists,
+        is not a camera, and still has the same portal node.name and
+        unique media.name as the portal response."""
+        if node_id is None:
+            return False
+        status, props = self._inspect_pw_node(node_id, attempts=2)
+        if status == "unchecked":
+            return True
+        if status == "camera":
+            log("REFUSING pipeline: node {} is a camera".format(node_id))
+            return False
+        if status == "missing":
+            log("REFUSING pipeline: node {} is no longer in the "
+                "PipeWire graph".format(node_id))
+            return False
+        expect = self.gst_expect or {}
+        for key in ("node.name", "media.name"):
+            want = expect.get(key)
+            if want and props.get(key) != want:
+                log("REFUSING pipeline: node {} changed ({} {!r} != "
+                    "{!r})".format(node_id, key, props.get(key), want))
+                return False
+        return True
 
     def _adopt_source_size(self):
         """First knowledge of the source: default size + position."""
@@ -998,13 +1187,19 @@ class PipWindow(Gtk.Application):
             # Only forced rebuilds (bus ERROR recovery) rebuild the
             # pipeline now; resizes are handled by UI scaling.
             if force:
-                self._build_gst(None)
+                self._safe_rebuild("bus error")
             return False
 
         self.gst_retarget_id = GLib.timeout_add(120, fire)
 
     def _stop_gst(self):
         self.gst_gen += 1
+        if self.gst_link_check_id:
+            try:
+                GLib.source_remove(self.gst_link_check_id)
+            except Exception:
+                pass
+            self.gst_link_check_id = None
         pipe = self.gst_pipe
         self.gst_pipe = None
         self.gst_target = None
@@ -1022,9 +1217,13 @@ class PipWindow(Gtk.Application):
 
     def _start_gst(self, node_id):
         self.gst_node = node_id
-        self._build_gst(self._gst_want_size())
+        if not self._build_gst(self._gst_want_size()):
+            log("initial pipeline refused; re-opening portal")
+            self._restart_capture("initial target lost")
 
     def _build_gst(self, target):
+        if not self._verify_gst_target(self.gst_node):
+            return False
         Gst.init(None)
         self._stop_gst()
         gen = self.gst_gen
@@ -1035,6 +1234,13 @@ class PipWindow(Gtk.Application):
         # scales each frame to the thumbnail size in _pump.
         src = Gst.ElementFactory.make("pipewiresrc", "src")
         src.set_property("path", str(self.gst_node))
+        # Unique port prefix so the post-start link guard can see
+        # exactly which PipeWire node pipewiresrc attached to.
+        client_name = "pip-window-{}-{}".format(PIP_ID[:8], gen)
+        try:
+            src.set_property("client-name", client_name)
+        except Exception:
+            client_name = None
         conv = Gst.ElementFactory.make("videoconvert", "conv")
         scale = Gst.ElementFactory.make("videoscale", "scale")
         caps = Gst.ElementFactory.make("capsfilter", "caps")
@@ -1055,7 +1261,7 @@ class PipWindow(Gtk.Application):
             log("gst link failed")
             pipe.set_state(Gst.State.NULL)
             self._shutdown()
-            return
+            return False
         sink.connect("new-sample", self._on_sample, gen)
         bus = pipe.get_bus()
         bus.add_signal_watch()
@@ -1067,6 +1273,62 @@ class PipWindow(Gtk.Application):
         self.last_rx_at = self.last_distinct_at = time.monotonic()
         log("gst start native")
         pipe.set_state(Gst.State.PLAYING)
+        if client_name:
+            self.gst_link_check_id = GLib.timeout_add(
+                250, self._check_source_link, gen, client_name, 0)
+        return True
+
+    def _check_source_link(self, gen, client_name, attempt):
+        """Post-start guard: verify PipeWire actually linked our
+        pipewiresrc client to the portal node, not the default video
+        source (webcam). Catches the race where the node vanishes
+        between the pw-cli check and pw_stream_connect."""
+        self.gst_link_check_id = None
+        if gen != self.gst_gen or self.stop.is_set() or self.gst_pipe is None:
+            return False
+        try:
+            r = subprocess.run(["pw-link", "-l"], capture_output=True,
+                               text=True, timeout=2)
+        except FileNotFoundError:
+            return False
+        except Exception as exc:
+            log("link guard: pw-link failed:", exc)
+            return False
+        if r.returncode != 0:
+            return False
+        peers = []
+        in_block = False
+        for line in r.stdout.splitlines():
+            if not line[:1].isspace():
+                in_block = line.startswith(client_name + ":")
+                continue
+            if in_block:
+                s = line.strip()
+                if s.startswith("|<-") or s.startswith("|->"):
+                    peers.append(s[3:].strip())
+        if not peers and attempt < 6:
+            self.gst_link_check_id = GLib.timeout_add(
+                150, self._check_source_link, gen, client_name,
+                attempt + 1)
+            return False
+        if not peers:
+            log("link guard: no PipeWire link for {} yet; leaving "
+                "stream running".format(client_name))
+            return False
+        expect = (self.gst_expect or {}).get("node.name", "")
+        bad = []
+        for peer in peers:
+            if "v4l2" in peer.lower() or (
+                    expect and not peer.startswith(expect + ":")):
+                if peer not in bad:
+                    bad.append(peer)
+        if bad:
+            log("link guard: pipewiresrc peer {!r} is not the portal "
+                "node {!r} -> aborting pipeline".format(
+                    bad, expect or "?"))
+            self._stop_gst()
+            self._restart_capture("wrong source link")
+        return False
 
     def _on_bus(self, _bus, msg, gen):
         # Ignore messages from a pipeline replaced by a rebuild.
@@ -1173,7 +1435,7 @@ class PipWindow(Gtk.Application):
                     "(gen_frames={}) -> rebuild".format(silent,
                                                         self.gen_frames))
                 self.last_watchdog_at = now
-                self._build_gst(None)
+                self._safe_rebuild("watchdog")
                 return True
         return True
 

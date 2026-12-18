@@ -31,8 +31,8 @@ except ImportError:
     cairo = None
 
 HOME = os.path.expanduser("~")
-XDG_CACHE = os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache"))
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+XDG_CACHE = os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache")
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 REGION_FILE = os.path.join(XDG_CACHE, "screenshot", "last-region")
 PID_FILE = os.path.join(RUN, "record-gif.pid")
 REC_REGION_FILE = os.path.join(RUN, "record-gif.region")

@@ -5,7 +5,7 @@
 # Configure in ~/.config/xdg-desktop-portal-wlr/config:
 #   [screencast]
 #   chooser_type=dmenu
-#   chooser_cmd=/home/glesas/.local/bin/pip-chooser
+#   chooser_cmd=$HOME/.local/bin/pip-chooser
 #
 # portal-wlr feeds the source list on stdin (lines like
 # "Window: <title> (<identifier>)" / "Monitor: <name> <desc>")

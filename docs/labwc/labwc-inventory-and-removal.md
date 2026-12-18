@@ -75,9 +75,9 @@ Configs:
 ~/.local/bin/pip-toggle           create/remove WTMB-style PiP thumbnails (focused window / --select-window picker / --all-off / --select region)
 ~/.local/bin/pip-window           dedicated PiP thumbnail (portal WINDOW capture -> GStreamer -> Gtk layer-shell; drag/scroll/hover-preview)
 ~/.local/bin/pip-chooser          portal-wlr dmenu chooser: returns the focused window (wlrctl state:active) while pip-window asks for it, else fuzzel
-~/.config/xdg-desktop-portal-wlr/config   chooser_type=dmenu, chooser_cmd=pip-chooser, max_fps=0 (uncapped)
+~/.config/xdg-desktop-portal-wlr/config   chooser_type=dmenu, chooser_cmd=$HOME/.local/bin/pip-chooser, max_fps=0 (uncapped)
 ~/.local/share/xdg-desktop-portal/portals/wlr.portal  user copy adding labwc to UseIn (enables ScreenCast portal under labwc)
-~/.config/waybar/style.css        Funky Panda style (imports wal colors)
+~/.config/waybar/style.css        Funky Panda style (palette inlined; no @import)
 ~/.config/waybar/style-fox.css    inactive fox/orange variant
 ~/.config/mako/config             SYMLINK -> ~/.cache/wal/mako.conf
 ~/.config/swaylock/config         dark panda lock theme (bg #101010, red ring)

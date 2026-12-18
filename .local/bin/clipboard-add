@@ -19,9 +19,9 @@ import sys
 import traceback
 
 kind = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CLIP_KIND", "text")
-run = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-base = os.path.join(os.environ.get("XDG_CACHE_HOME",
-                                   os.path.expanduser("~/.cache")),
+run = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+base = os.path.join(os.environ.get("XDG_CACHE_HOME")
+                    or os.path.expanduser("~/.cache"),
                     "clipboard-widget")
 img_dir = os.path.join(base, "images")
 sess = os.path.join(base, "session.jsonl")

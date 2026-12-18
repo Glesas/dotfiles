@@ -32,7 +32,7 @@ trap 'rm -f "$tmp"' EXIT
 save_region() { printf '%s' "$1" > "$region_file"; }
 
 if [ "$mode" = tool ]; then
-  out=$(/home/glesas/.local/bin/screenshot-tool) || exit 0
+  out=$(screenshot-tool) || exit 0
   [ -n "$out" ] || exit 0
   tmode=${out%% *}
   rest=${out#* }
@@ -77,7 +77,7 @@ if [ "$mode" = tool ]; then
       exit 0
       ;;
     gif-stop)
-      exec /home/glesas/.local/bin/record-gif
+      exec record-gif
       ;;
     *)
       exit 0

@@ -30,7 +30,7 @@ import subprocess
 import sys
 import time
 
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 LOCK_PATH = os.path.join(RUN, "idle-watch.lock")
 DEBUG = bool(os.environ.get("IDLE_WATCH_DEBUG"))
 DEVNULL = subprocess.DEVNULL

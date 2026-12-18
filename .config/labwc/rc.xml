@@ -152,13 +152,13 @@
 
     <!-- Launcher / overview / shell replacements -->
     <keybind key="W-a">
-      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+      <action name="Execute" command="launcher" />
     </keybind>
     <keybind key="A-F2">
-      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+      <action name="Execute" command="launcher" />
     </keybind>
     <keybind key="Super_L" onRelease="yes">
-      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+      <action name="Execute" command="launcher" />
     </keybind>
     <keybind key="W-v">
       <action name="Execute" command="makoctl history" />
@@ -179,7 +179,7 @@
       <action name="Execute" command="ghostty" />
     </keybind>
     <keybind key="W-S-v">
-      <action name="Execute" command="/home/glesas/.local/bin/clipboard-widget" />
+      <action name="Execute" command="clipboard-widget" />
     </keybind>
 
     <!-- Lock / logout / power -->
@@ -187,24 +187,24 @@
       <action name="Execute" command="swaylock -f" />
     </keybind>
     <keybind key="C-A-Delete">
-      <action name="Execute" command="/home/glesas/.local/bin/power-menu" />
+      <action name="Execute" command="power-menu" />
     </keybind>
 
     <!-- Screenshots (GNOME: Print / Shift+Print / Alt+Print) -->
     <keybind key="Print">
-      <action name="Execute" command="/home/glesas/.local/bin/screenshot tool" />
+      <action name="Execute" command="screenshot tool" />
     </keybind>
     <keybind key="S-Print">
-      <action name="Execute" command="/home/glesas/.local/bin/screenshot area-fresh" />
+      <action name="Execute" command="screenshot area-fresh" />
     </keybind>
     <keybind key="A-S-Print">
-      <action name="Execute" command="/home/glesas/.local/bin/screenshot area-fresh 2" />
+      <action name="Execute" command="screenshot area-fresh 2" />
     </keybind>
     <keybind key="A-Print">
-      <action name="Execute" command="/home/glesas/.local/bin/screenshot window" />
+      <action name="Execute" command="screenshot window" />
     </keybind>
     <keybind key="C-Print">
-      <action name="Execute" command="/home/glesas/.local/bin/record-gif" />
+      <action name="Execute" command="record-gif" />
     </keybind>
     <!-- Screen recording UI (GNOME: Ctrl+Shift+Alt+R) -->
     <keybind key="C-S-A-r">
@@ -284,7 +284,7 @@
       <action name="Execute" command="loginctl suspend" />
     </keybind>
     <keybind key="XF86PowerOff">
-      <action name="Execute" command="/home/glesas/.local/bin/power-menu" />
+      <action name="Execute" command="power-menu" />
     </keybind>
     <keybind key="XF86Battery">
       <action name="Execute">
@@ -295,7 +295,7 @@
       <action name="Execute" command="nautilus" />
     </keybind>
     <keybind key="XF86Search">
-      <action name="Execute" command="/home/glesas/.local/bin/launcher" />
+      <action name="Execute" command="launcher" />
     </keybind>
     <keybind key="XF86WWW">
       <action name="Execute" command="zen" />
@@ -307,10 +307,10 @@
       <action name="Execute" command="gnome-calculator" />
     </keybind>
     <keybind key="W-p">
-      <action name="Execute" command="/home/glesas/.local/bin/display-cycle" />
+      <action name="Execute" command="display-cycle" />
     </keybind>
     <keybind key="XF86Display">
-      <action name="Execute" command="/home/glesas/.local/bin/display-cycle" />
+      <action name="Execute" command="display-cycle" />
     </keybind>
   </keyboard>
 

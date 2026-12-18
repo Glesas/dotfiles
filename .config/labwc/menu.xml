@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu>
+<!--
+  Default menu: generic entries only (no per-user paths). This file is
+  an example snapshot of a generated menu; regenerate it for the apps
+  actually installed with:  labwc-menu-generator > ~/.config/labwc/menu.xml
+  (back the old file up first: cp menu.xml menu.xml.bak-before-regen).
+  Add personal entries (games, Wine prefixes, AppImages under $HOME) to
+  your LOCAL copy only, and keep them out of version control.
+-->
 <menu id="root-menu" label="root-menu">
   <menu id="Favorites" label="Favorites">
     <item label="Zen Browser">
@@ -104,9 +112,6 @@
     <item label="Lugaru HD">
       <action name="Execute"><command>steam steam://rungameid/25010</command></action>
     </item>
-    <item label="LugaruEX">
-      <action name="Execute"><command>"/home/glesas/.steam/steam/steamapps/common/Lugaru HD/LugaruEX/lugaruex-launcher"</command></action>
-    </item>
     <item label="Luxor">
       <action name="Execute"><command>steam steam://rungameid/15970</command></action>
     </item>
@@ -118,9 +123,6 @@
     </item>
     <item label="Moonlight">
       <action name="Execute"><command>moonlight</command></action>
-    </item>
-    <item label="PCSX2">
-      <action name="Execute"><command>/home/glesas/Games/PCSX2.AppImage</command></action>
     </item>
     <item label="R.E.P.O.">
       <action name="Execute"><command>steam steam://rungameid/3241660</command></action>
@@ -139,12 +141,6 @@
     </item>
   </menu> <!-- Games -->
   <menu id="Graphics" label="Graphics">
-    <item label="Bryce 4.0">
-      <action name="Execute"><command>env "WINEPREFIX=/home/glesas/.wine" wine "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\MetaCreations\\Bryce 4.0\\Bryce 4.0.lnk"</command></action>
-    </item>
-    <item label="Bryce 4.0">
-      <action name="Execute"><command>env "WINEPREFIX=/home/glesas/.wine" wine "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\MetaCreations\\Bryce 4.0\\Bryce 4.0.lnk"</command></action>
-    </item>
     <item label="Document Scanner">
       <action name="Execute"><command>simple-scan</command></action>
     </item>
@@ -292,9 +288,6 @@
     </item>
     <item label="GNOME System Monitor">
       <action name="Execute"><command>gnome-system-monitor</command></action>
-    </item>
-    <item label="PCSX2">
-      <action name="Execute"><command>/home/glesas/Games/PCSX2.AppImage</command></action>
     </item>
     <item label="System Monitor">
       <action name="Execute"><command>gnome-system-monitor</command></action>

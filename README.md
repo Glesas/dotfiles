@@ -16,10 +16,12 @@ are **symlinks into this repo**, so editing a live config edits the repo.
 .config/labwc/          rc.xml, menu.xml, environment, autostart
 .config/waybar/         config.json/.jsonc (+ overlay variant), style.css, style-fox.css
 .config/wal/templates/  pywal templates (labwc theme, fuzzel, mako)
-.config/mako/config     symlink -> ~/.cache/wal/mako.conf (pywal-generated)
-.config/fuzzel/fuzzel.ini          symlink -> ~/.cache/wal/fuzzel.ini
-.local/share/themes/FunkyPanda/labwc/themerc
-                        symlink -> ~/.cache/wal/labwc-themerc
+.config/mako/config     fallback config (install.sh repoints the HOME
+                        link at ~/.cache/wal/mako.conf after `wal`)
+.config/fuzzel/fuzzel.ini / .local/share/themes/FunkyPanda/labwc/themerc
+                        likewise: committed fallbacks, wal-generated after
+.config/waybar/colors-waybar.css  optional wal palette (style.css inlines the
+                        same values; a failed @import would drop all CSS)
 .config/background      wallpaper image used by swaybg
 .config/libinput-gestures.conf
 .config/xdg-desktop-portal/labwc-portals.conf
@@ -52,11 +54,23 @@ usermod -aG input,video,audio "$USER"   # gestures/uinput; then re-login
 Then pick the **labwc** session at the GDM greeter. `install.sh` backs up
 any pre-existing real files to `<path>.bak-<timestamp>` before linking.
 
-Caveats for a different username/machine: the three pywal symlinks above
-contain absolute `/home/glesas/...` targets — `install.sh` recreates them
-pointing at `$HOME/.cache/wal/...` after running wal. The fingerprint
-daemon is *not* in this repo: the root runit service keeps absolute paths
-under `~/Projects/fp-trackpad-binds/` — recreate that project separately.
+**Arch Linux:** see
+[`docs/labwc/arch-clean-install.md`](docs/labwc/arch-clean-install.md) —
+pacman/AUR package list (several Void names differ or are AUR-only),
+clean-install checklist, and diagnostics for Waybar/Mako/clipboard/PiP/
+gestures. Short version: `sudo pacman -Syu`, install the §1 list there,
+then `~/.dotfiles/install.sh` as above.
+
+Portability: no config or script hard-codes a username. Commands use
+bare names resolved via `$HOME/.local/bin` on `PATH` (labwc expands
+`$HOME` in its `environment` file), and the pywal-generated files
+(mako config, waybar colors, fuzzel ini, labwc theme) have committed
+fallback versions that `install.sh` swaps for `~/.cache/wal/...` only
+after a successful `wal` run — the session works with no pywal at all.
+The fingerprint daemon is *not* in this repo: recreate that project
+separately (the one script that optionally calls it,
+`tailscale-menu`, now looks for it under `$FP_TAILSCALE_TOGGLE` /
+`~/Projects/fp-trackpad-binds/` and skips the action if absent).
 
 ## Deliberately NOT in this repo (secrets / personal state)
 

@@ -10,4 +10,4 @@ XCURSOR_SIZE=26
 XKB_DEFAULT_MODEL=pc105
 XKB_DEFAULT_LAYOUT=ua,us,ru
 XKB_DEFAULT_OPTIONS=grp:toggle
-PATH=/home/glesas/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin
+PATH=$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin

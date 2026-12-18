@@ -1,1 +1,10 @@
-/home/glesas/.cache/wal/mako.conf
+background-color=#101010f2
+text-color=#dedede
+border-color=#A74F5A
+border-size=2
+border-radius=10
+default-timeout=5000
+icons=1
+margin=10
+padding=10
+anchor=top-center

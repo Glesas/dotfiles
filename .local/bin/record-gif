@@ -1,14 +1,27 @@
 #!/bin/sh
 # record-gif — Ctrl+Print toggles region recording to an animated GIF.
 # Uses wf-recorder (direct screencopy, no portal prompt) + ffmpeg palette pass.
+# Dependencies: wf-recorder, slurp, ffmpeg, wl-copy/wl-paste (wl-clipboard).
+# On conversion failure the MP4 is KEPT (path in the notification) so the
+# recording is not lost; successful GIFs stay temporary (in $TMPDIR) and
+# only their file URI goes to the clipboard — no archive copy is made.
 set -u
 
 run="${XDG_RUNTIME_DIR:-/tmp}"
 pidfile="$run/record-gif.pid"
 mp4="$run/record-gif.mp4"
 pal="$run/record-gif-pal.png"
-dir="$HOME/Pictures/Screenshots"
-mkdir -p "$dir"
+errlog="$run/record-gif-ffmpeg.log"
+
+missing=""
+for c in wf-recorder ffmpeg wl-copy wl-paste; do
+  command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+done
+if [ -n "$missing" ]; then
+  notify-send "GIF recorder unavailable" "Missing:$missing (see docs/labwc/arch-clean-install.md)" 2>/dev/null || true
+  echo "record-gif: missing:$missing" >&2
+  exit 1
+fi
 
 if [ -f "$pidfile" ]; then
   pid=$(cat "$pidfile")
@@ -19,15 +32,19 @@ if [ -f "$pidfile" ]; then
     sleep 0.3
   done
   rm -f "$pidfile" "$run/record-gif.region"
-  # Braindead-simple: render the GIF in RAM (/tmp is tmpfs), archive a copy
-  # on disk, and put a *file copy* on the clipboard (uri-list only, no image
-  # data at all) — Nautilus then copies the actual .gif file instead of
-  # converting a pasted image to PNG.
-  gif="/tmp/clip-$(date +%F-%H%M%S).gif"
-  if ffmpeg -y -loglevel error -i "$mp4" -vf "fps=15,scale=640:-1:flags=lanczos,palettegen" "$pal" \
+  if [ ! -s "$mp4" ]; then
+    notify-send "GIF failed" "No recording found at $mp4 (wf-recorder may have failed to start)" 2>/dev/null || true
+    rm -f "$pal"
+    exit 1
+  fi
+  # Braindead-simple: render the GIF in RAM (/tmp is tmpfs, kept
+  # temporary on purpose) and put a *file copy* URI on the clipboard
+  # (uri-list only, no image data at all) — Nautilus then copies the
+  # actual .gif file instead of converting a pasted image to PNG.
+  gif="${TMPDIR:-/tmp}/clip-$(date +%F-%H%M%S).gif"
+  if ffmpeg -y -loglevel error -i "$mp4" -vf "fps=15,scale=640:-1:flags=lanczos,palettegen" "$pal" 2>"$errlog" \
      && ffmpeg -y -loglevel error -i "$mp4" -i "$pal" \
-        -filter_complex "fps=15,scale=640:-1:flags=lanczos[x];[x][1:v]paletteuse" "$gif"; then
-    cp "$gif" "$dir/" 2>/dev/null || true
+        -filter_complex "fps=15,scale=640:-1:flags=lanczos[x];[x][1:v]paletteuse" "$gif" 2>>"$errlog"; then
     uri=$(printf 'file://%s\r' "$gif")
     for _ in 1 2 3; do
       printf '%s' "$uri" | wl-copy --type text/uri-list 2>/dev/null || true
@@ -37,11 +54,18 @@ if [ -f "$pidfile" ]; then
         *text/uri-list*) break ;;
       esac
     done
-    notify-send "GIF saved" "$gif (clipboard: file copy — paste in Nautilus copies the .gif)" 2>/dev/null || true
+    notify-send "GIF saved" "$gif (temporary; clipboard: file copy — paste in Nautilus copies the .gif)" 2>/dev/null || true
+    # Success: the MP4 is consumed; remove intermediates.
+    rm -f "$mp4" "$pal"
   else
-    notify-send "GIF failed" "wf-recorder output kept at $mp4" 2>/dev/null || true
+    # Failure: KEEP the MP4 (that is the recording) and say so. The
+    # ffmpeg log usually names the cause; a common Arch cause is a
+    # partial upgrade leaving ffmpeg with missing shared libraries:
+    #   ldd "$(command -v ffmpeg)" | grep 'not found'   ->  sudo pacman -Syu
+    notify-send "GIF failed" "MP4 kept at $mp4 — ffmpeg log: $errlog (check: ldd ffmpeg | grep 'not found')" 2>/dev/null || true
+    echo "record-gif: ffmpeg failed, MP4 kept at $mp4; log: $errlog" >&2
+    cat "$errlog" >&2 2>/dev/null || true
   fi
-  rm -f "$mp4" "$pal"
   exit 0
 fi
 

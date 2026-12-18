@@ -53,8 +53,14 @@ def main() -> int:
             actions.append((f"Copy IP: {peer.get('HostName','?')} {pips[0]}",
                             copy_action(pips[0])))
 
-    actions.append(("Switch Tailscale account",
-                    ["python3", "/home/glesas/Projects/fp-trackpad-binds/fp-tailscale-toggle.py"]))
+    # Optional, machine-local helper (fingerprint-account switcher) is
+    # not in this repo: only offer it when the user has placed it at
+    # $FP_TAILSCALE_TOGGLE (default ~/Projects/fp-trackpad-binds/...).
+    fp_toggle = os.environ.get(
+        "FP_TAILSCALE_TOGGLE",
+        os.path.expanduser("~/Projects/fp-trackpad-binds/fp-tailscale-toggle.py"))
+    if os.path.isfile(fp_toggle):
+        actions.append(("Switch Tailscale account", ["python3", fp_toggle]))
     if state == "Running":
         actions.append(("Bring interface down", ["tailscale", "down"]))
     else:
