@@ -393,42 +393,39 @@ protocol; see §14).
 
 `quick-menu` (opened by **clicking the battery %** in the bar; the old
 Super+s bind and Menu button were removed at user request — don't
-re-add without asking) is a Gtk3 layer-shell panel (top-right, toggle:
-second battery-click closes; click-away/Esc closes). It has **real
-sliders** for screen brightness (`intel_backlight`, 5–100% floor so you
-can't slide to a black screen), **sound/speaker volume** (0–150% via
-`wpctl -l 1.5`, placed directly above the mic slider — this replaced
-the bar's pulseaudio module), and microphone volume (0–150%): arrow
-keys adjust the *active* (pink-highlighted) slider by 1% (Shift = 10,
-PgUp/PgDn = 10, Home/End = min/max), Tab cycles
-between the three sliders, clicking/dragging a slider activates
-it. Mouse works fully (verified with dotool): click on trough jumps
-to the click point (custom click-to-position via `get_slider_range`;
-stock Gtk only pages ±10), drag follows, buttons clickable and panel
-stays open for toggles. (History: it was a fuzzel dmenu with two ugly
-`◀ Mic`/`Mic ▶` lines reopening per 5% tap — fuzzel can't do inline
-arrows, ←/→ only move its
-text cursor; that's why it's a GTK panel now. Old version kept as
-`quick-menu.fuzzel.bak`.) Slider writes are debounced 90ms and the
-700ms external-refresh skips sliders with a pending apply. Items:
-Audio settings (pavucontrol — per-app sliders, mic slider, >100% by
-scrolling the slider; still the place for per-app levels),
-Mute/Unmute microphone button next to the mic slider,
-`Keyboard backlight: off/low/high (tap to cycle)` (raw levels 0/1/2 on
-this model via `brightnessctl -d tpacpi::kbd_backlight set <raw>` —
-percentages truncate badly on a max-2 device, which was the original
-“not working” bug; the brightness sysfs file is world-writable here),
-Wi-Fi on/off label + network picker (ghostty terminal for connect
-password), Bluetooth explicit on/off label (rfkill state),
-`Battery: N% · Balanced 80%` (**tap to cycle charging-limit preset**
-Full/Balanced/Saver via the sudo-allowlisted helper, §10; critical
-notification if the helper isn't installed yet), Phone (GSConnect
-prefs via gtk-launch), Tailscale…,
-then power: Suspend / Logout (`labwc -e`) / Reboot / Shutdown. There is
+re-add without asking) is a **raw Wayland layer-shell panel drawn
+with Cairo** (top-right, toggle: second battery-click closes;
+click-away/Esc closes) — deliberately **no Gtk underneath**, so it
+looks the same on a clean system with no Gtk theme/GNOME stack: two
+`zwlr_layer_surface_v1` surfaces (fullscreen click-catcher below,
+panel above) rendered into wl_shm buffers, colours inlined from the
+pywal palette, hand-rolled wl_pointer/wl_keyboard handling via
+ctypes + libwayland-client (only extra dependency: python-cairo).
+It has **real sliders** for screen brightness (`intel_backlight`,
+5–100% floor so you can't slide to a black screen), **sound/speaker
+volume** (0–150% via `wpctl -l 1.5`, placed directly above the mic
+slider — this replaced the bar's pulseaudio module), and microphone
+volume (0–150%): arrow keys adjust the *active* (pink-highlighted)
+slider by 1 (Shift = 10, PgUp/PgDn = 10, Home/End = min/max), Tab
+cycles between the three sliders, clicking/dragging a slider
+activates it (click jumps to the click point). Mouse works fully:
+mute button next to the mic slider, buttons grid, panel stays open
+for toggles, closes after power/audio/phone/tailscale actions.
+Items: Audio settings (pavucontrol if installed), Mute/Unmute mic,
+`Keyboard backlight: off/low/high` (raw levels 0/1/2 via
+`brightnessctl`), Wi-Fi on/off + network picker (fuzzel list +
+`$TERMINAL`/ghostty for the connect password — the one place a list
+picker is used), Bluetooth on/off (rfkill), `Battery: N% ·
+Balanced 80%` charging-limit preset cycle via the sudo helper (§10),
+Phone (GSConnect if its .desktop file exists), Tailscale…, then
+Suspend / Logout (`labwc -e`) / Reboot / Shutdown. There is
 intentionally **no Lock item** in quick-menu (lock is idle/`Super+L`).
-Pure power menu (`power-menu`: lock/suspend/exit/reboot/shutdown +
-settings shortcuts) remains on `Ctrl+Alt+Delete` and `XF86PowerOff`.
-Dry-run either menu with `QUICK_MENU_DRY=1` / `TAILSCALE_MENU_DRY=1`.
+Pure power menu (`power-menu`) remains on `Ctrl+Alt+Delete` and
+`XF86PowerOff`. Dry-run with `QUICK_MENU_DRY=1`.
+(Debug leftovers: `QM_DEBUG=1` logs configure/redraw/key events to
+stderr; the hand-rolled protocol structs live at the top of the
+script — signatures put new_id first, e.g. get_layer_surface
+"no?ous", and wl_surface.commit is opcode 6.)
 
 `tailscale-menu` (bar TS click or QS → Tailscale…): parses
 `tailscale status --json` — own IPv4/IPv6 (copy via wl-copy), current

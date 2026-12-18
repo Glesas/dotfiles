@@ -100,7 +100,7 @@ power-menu            fuzzel session/power menu (lock/suspend/exit/reboot/...)
 display-cycle         Super+p / XF86Display (wlr-randr preferred mode)
 waybar-tailscale      Waybar custom module backend (status JSON)
 tailscale-menu        fuzzel Tailscale menu: copy IPs, exit-node set/clear, account switch, up/down
-quick-menu            Super+s quick settings menu (audio/mic/kbd-bl/wifi/bt/battery/GSConnect/tailscale)
+quick-menu            battery-click quick settings panel (raw wayland+cairo; audio/mic/kbd-bl/wifi/bt/battery/GSConnect/tailscale)
 import-gnome-clip-pins.py   one-off GNOME clipboard-cache rescue (already run)
 record-gif                  Ctrl+Print toggle: wf-recorder region -> animated GIF (ffmpeg palette pass)
 waybar-media                custom media module backend: icon + title truncated to 30 chars + artist (no paused label; center, left of clock)

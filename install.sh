@@ -107,6 +107,7 @@ if [ -n "$missing" ]; then
 else
   echo "dependency check: all core commands found"
 fi
+python3 -c 'import cairo' >/dev/null 2>&1 || missing="$missing python3-cairo"
 missing_opt=""
 for c in libinput-gestures wtype wal satty swappy tailscale steam \
          gsr-ui blueman-applet nm-applet wlsunset wlopm pw-cli; do

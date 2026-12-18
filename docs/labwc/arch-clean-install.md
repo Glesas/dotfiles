@@ -43,7 +43,10 @@ Verify the names on your system before installing (repos change):
 Python deps for the GTK scripts (`pip-window`, `clipboard-widget`,
 `mouse45`, `launcher` helpers): `python-gobject`, `gtk3`,
 `gtk-layer-shell`, `gstreamer`, `gst-plugin-pipewire` (provides
-`pipewiresrc`), `python-evdev` (for `mouse45`). `wtype` (`extra`) is
+`pipewiresrc`), `python-evdev` (for `mouse45`). `quick-menu` is
+**not** a GTK script any more: it only needs `python-cairo`
+(and libwayland-client via ctypes, which ships with any Wayland
+setup). `wtype` (`extra`) is
 needed by the libinput-gestures workspace bindings.
 
 ## 2. Optional / personal (not required, not in autostart path)

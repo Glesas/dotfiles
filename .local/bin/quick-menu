@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
 """quick-menu — battery-click quick settings panel (labwc/Waybar).
 
-Gtk3 layer-shell panel (top-right, like clipboard-widget) with real
-sliders: screen brightness, speaker/sound volume (above the mic,
-0-150%) and microphone volume. Arrow keys adjust the active
-(highlighted) slider — Left/Right and Up/Down by 1 (Shift = 10),
-PgUp/PgDn by 10, Home/End for min/max; Tab cycles between the
-sliders, clicking/dragging a slider activates it, Esc or click-away
-closes. Launching
-while open closes it (toggle, pidfile+flock).
+Drawn panel (top-right, like the old Gtk version: real sliders for
+brightness / sound / mic with click+drag, arrow keys adjust the
+active slider, buttons grid, power row) but with NO Gtk underneath:
+raw Wayland layer-shell surfaces rendered with Cairo into wl_shm
+buffers, colours inlined from the pywal palette. So it looks and
+behaves the same with no Gtk theme/GNOME stack installed — only
+libwayland-client + python-cairo are needed. A second fullscreen
+layer surface catches click-away. Launching while open closes it
+(pidfile+flock toggle). The Wi-Fi network picker still uses fuzzel
+(a list picker is fine there).
 
-Set QUICK_MENU_DRY=1 to print a text menu instead of opening the panel
-(kept from the previous fuzzel version, for tests/diagnostics).
-The old fuzzel implementation is preserved as quick-menu.fuzzel.bak.
+Set QUICK_MENU_DRY=1 to print the menu entries as text.
+Hidden mode: --wifi-nets runs just the network picker (spawned by
+the panel, which closes first so fuzzel gets the keyboard).
 """
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import sys
-
-import gi
-
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-gi.require_version("GtkLayerShell", "0.1")
-from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 HOME = os.path.expanduser("~")
 RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
@@ -33,6 +29,7 @@ LOCK_PATH = os.path.join(RUN, "quick-menu.lock")
 PID_PATH = os.path.join(RUN, "quick-menu.pid")
 BACKLIGHT = "/sys/class/backlight/intel_backlight"
 DEVNULL = subprocess.DEVNULL
+_TERM_REQUESTED = []
 
 
 def run(cmd, timeout=10):
@@ -43,16 +40,24 @@ def run(cmd, timeout=10):
         return None
 
 
-def spawn(cmd):
+def spawn(cmd, env=None):
     try:
         subprocess.Popen(cmd, stdout=DEVNULL, stderr=DEVNULL,
-                         stdin=DEVNULL, start_new_session=True)
+                         stdin=DEVNULL, start_new_session=True, env=env)
     except Exception:
         pass
 
 
+def notify(title, body, urgency=None):
+    cmd = ["notify-send"]
+    if urgency:
+        cmd += ["-u", urgency]
+    cmd += [title, body]
+    spawn(cmd)
+
+
 def acquire_or_toggle():
-    """Single-instance via flock; second launch closes the panel."""
+    """Single-instance via flock; second launch closes the menu."""
     os.makedirs(RUN, exist_ok=True)
     fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -151,7 +156,7 @@ def get_bt_label():
 # Battery charging-limit presets: (sudoers key, label, start%, stop%).
 # Applied by the root helper /usr/local/libexec/set-battery-limit
 # (installed once via ~/Projects/labwc/install-battery-limit-helper.sh);
-# QS cycles Full -> Balanced -> Saver on battery-button click.
+# QS cycles Full -> Balanced -> Saver on battery-entry click.
 CHARGE_PRESETS = [
     ("full", "Full", 95, 100),
     ("balanced", "Balanced", 75, 80),
@@ -199,456 +204,1267 @@ def battery_button_label(pct, start, stop):
     return "Battery: {}% · {} {}%".format(pct, label, stop)
 
 
-def dry_menu():
+def main_entries():
+    """(label, action-id) pairs, refreshed on every main-menu show."""
     bpct = get_brightness_pct()
+    opct = get_output()
     mpct, muted = get_mic()
     _raw, _mx, kbd_name = get_kbd()
     batpct, lim_start, lim_end = get_battery()
-    _ckey, clabel = charge_preset(lim_start, lim_end)
-    lines = [
-        "Screen brightness: {}%".format(bpct),
-        "Sound volume: {}%".format(get_output()),
-        "Mic volume: {}%".format(mpct),
-        "Unmute microphone" if muted else "Mute microphone",
-        "Audio settings (per-app volumes)",
-        "Keyboard backlight: {} (tap to cycle)".format(kbd_name),
-        get_wifi_label(),
-        "Wi-Fi networks...",
-        get_bt_label(),
-        "Battery: {}% ({} charging limit {}%-{}%; tap to cycle)".format(
-            batpct, clabel, lim_start, lim_end),
-        "Phone (GSConnect)",
-        "Tailscale...",
-        "Suspend",
-        "Logout",
-        "Reboot",
-        "Shutdown",
+    return [
+        ("🔆 Brightness: {}% ▸".format(bpct), "bright"),
+        ("🔊 Sound: {}% ▸".format(opct), "out"),
+        ("🎤 Mic: {}% ▸".format(mpct), "mic"),
+        ("Unmute microphone" if muted else "Mute microphone", "mute"),
+        ("🎧 Audio settings", "audio"),
+        ("Keyboard backlight: {} (cycle)".format(kbd_name), "kbd"),
+        (get_wifi_label(), "wifi"),
+        ("Wi-Fi networks…", "wifi-nets"),
+        (get_bt_label(), "bt"),
+        ("{} (cycle charging limit)".format(
+            battery_button_label(batpct, lim_start, lim_end)), "battery"),
+        ("Phone (GSConnect)", "phone"),
+        ("Tailscale…", "tailscale"),
+        ("Suspend", "suspend"),
+        ("Logout", "logout"),
+        ("Reboot", "reboot"),
+        ("Shutdown", "shutdown"),
     ]
-    print("\n".join(lines))
 
 
-# ---------------- panel ----------------
+def dry_menu():
+    print("\n".join(label for label, _id in main_entries()))
 
-class QuickMenu:
+
+
+# ---------------- fuzzel (only for the Wi-Fi network picker) ----------------
+
+def fuzzel_menu(prompt, labels, lines=None):
+    """Run fuzzel in dmenu mode; return the chosen line or None."""
+    cmd = ["fuzzel", "--dmenu", "--prompt=" + prompt]
+    if lines:
+        cmd.append("--lines={}".format(lines))
+    try:
+        r = subprocess.run(cmd, input="\n".join(labels) + "\n",
+                           capture_output=True, text=True, timeout=120)
+    except Exception:
+        return None
+    chosen = (r.stdout or "").strip("\n")
+    return chosen or None
+
+
+# ---------------- raw Wayland layer-shell panel ----------------
+# No Gtk at all: two zwlr_layer_surface_v1 surfaces (fullscreen
+# click-catcher below, the panel on top-right) rendered with Cairo
+# into wl_shm buffers. Colours are the pywal palette inlined, same
+# as the old Gtk CSS, so theming never depends on a Gtk theme.
+
+import ctypes
+import select
+import time
+
+import cairo
+
+_wl = ctypes.CDLL("libwayland-client.so.0")
+_wl_cursor = ctypes.CDLL("libwayland-cursor.so.0")
+_libc = ctypes.CDLL("libc.so.6", use_errno=True)
+
+# --- wayland signatures -------------------------------------------------
+_wl.wl_display_connect.restype = ctypes.c_void_p
+_wl.wl_display_connect.argtypes = [ctypes.c_char_p]
+_wl.wl_display_get_fd.restype = ctypes.c_int
+_wl.wl_display_get_fd.argtypes = [ctypes.c_void_p]
+_wl.wl_display_prepare_read.restype = ctypes.c_int
+_wl.wl_display_prepare_read.argtypes = [ctypes.c_void_p]
+_wl.wl_display_read_events.restype = ctypes.c_int
+_wl.wl_display_read_events.argtypes = [ctypes.c_void_p]
+_wl.wl_display_dispatch_pending.restype = ctypes.c_int
+_wl.wl_display_dispatch_pending.argtypes = [ctypes.c_void_p]
+_wl.wl_display_flush.restype = ctypes.c_int
+_wl.wl_display_flush.argtypes = [ctypes.c_void_p]
+_wl.wl_display_roundtrip.restype = ctypes.c_int
+_wl.wl_display_roundtrip.argtypes = [ctypes.c_void_p]
+_wl.wl_proxy_marshal.restype = ctypes.c_void_p
+_wl.wl_proxy_add_listener.restype = ctypes.c_int
+_wl.wl_proxy_add_listener.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                      ctypes.c_void_p]
+_wl_cursor.wl_cursor_theme_load.restype = ctypes.c_void_p
+_wl_cursor.wl_cursor_theme_load.argtypes = [ctypes.c_char_p, ctypes.c_int,
+                                            ctypes.c_void_p]
+_wl_cursor.wl_cursor_theme_get_cursor.restype = ctypes.c_void_p
+_wl_cursor.wl_cursor_theme_get_cursor.argtypes = [ctypes.c_void_p,
+                                                  ctypes.c_char_p]
+_wl_cursor.wl_cursor_image_get_buffer.restype = ctypes.c_void_p
+_wl_cursor.wl_cursor_image_get_buffer.argtypes = [ctypes.c_void_p]
+# wl_cursor_get_image / wl_cursor_image_get_hotspot_{x,y} are header
+# inlines over these structs (wayland-cursor.h):
+#   wl_cursor { uint image_count; wl_cursor_image **images; const char *name }
+#   wl_cursor_image { u32 w,h,stride,delay; wl_buffer *buffer; i32 hot_x,hot_y }
+
+
+def _cursor_image(cursor, index=0):
+    images = ctypes.cast(cursor + ctypes.sizeof(ctypes.c_void_p),
+                         ctypes.POINTER(ctypes.c_void_p)).contents.value
+    return ctypes.cast(images + index * ctypes.sizeof(ctypes.c_void_p),
+                         ctypes.POINTER(ctypes.c_void_p)).contents.value
+
+
+def _cursor_hotspot(image):
+    base = image + 4 * 4 + ctypes.sizeof(ctypes.c_void_p)
+    return (ctypes.cast(base, ctypes.POINTER(ctypes.c_int)).contents.value,
+            ctypes.cast(base + 4, ctypes.POINTER(ctypes.c_int)).contents.value)
+
+
+def _iface_ptr(sym):
+    # Address of the interface struct exported by libwayland-client.
+    # (ctypes.cast(getattr(lib, sym), c_void_p) would give a function
+    # trampoline address -- wrong for data symbols.)
+    return ctypes.addressof(ctypes.c_void_p.in_dll(_wl, sym))
+
+
+class _WlMessage(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("signature", ctypes.c_char_p),
+                ("types", ctypes.POINTER(ctypes.c_void_p))]
+
+
+class _WlInterface(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("version", ctypes.c_int),
+                ("method_count", ctypes.c_int),
+                ("methods", ctypes.POINTER(_WlMessage)),
+                ("event_count", ctypes.c_int),
+                ("events", ctypes.POINTER(_WlMessage))]
+
+
+def _mk_interface(name, version, methods, events):
+    def build(specs):
+        arr = (_WlMessage * len(specs))()
+        types = []
+        keep = []
+        for i, (mname, sig, tys) in enumerate(specs):
+            tarr = (ctypes.c_void_p * max(1, len(tys)))()
+            for j, t in enumerate(tys):
+                tarr[j] = t or 0
+            types.append(tarr)               # keep alive
+            # c_char_p fields do NOT copy: keep the bytes objects alive
+            # (a dangling signature/name here segfaults libwayland).
+            nb, sb = mname.encode(), sig.encode()
+            keep += [nb, sb]
+            arr[i].name = nb
+            arr[i].signature = sb
+            arr[i].types = tarr
+        return arr, types + keep
+    marr, mtypes = build(methods)
+    earr, etypes = build(events)
+    nb = name.encode()                       # keep alive (see build())
+    iface = _WlInterface(nb, version, len(methods), marr,
+                      len(events), earr)
+    return iface, (marr, mtypes, earr, etypes, nb)
+
+
+_WL_SURFACE = _iface_ptr("wl_surface_interface")
+_WL_SEAT = _iface_ptr("wl_seat_interface")
+
+# zwlr_layer_surface_v1: set_size, set_anchor, set_exclusive_zone,
+#   set_margin, set_keyboard_interactivity, get_popup, ack_configure,
+#   destroy; events configure(serial,w,h), closed()
+_LSURF_IFACE, _LSURF_KEEP = _mk_interface(
+    "zwlr_layer_surface_v1", 5,
+    [("set_size", "uu", [0, 0]), ("set_anchor", "u", [0]),
+     ("set_exclusive_zone", "i", [0]),
+     ("set_margin", "iiii", [0, 0, 0, 0]),
+     ("set_keyboard_interactivity", "u", [0]),
+     ("get_popup", "on", [0, 0]),
+     ("ack_configure", "u", [0]), ("destroy", "", [])],
+    [("configure", "uuu", [0, 0, 0]), ("closed", "", [])])
+# zwlr_layer_shell_v1: get_layer_surface(id, output, layer, namespace);
+# types[0] = new-id interface, types[1] = output's interface.
+_LS_IFACE, _LS_KEEP = _mk_interface(
+    "zwlr_layer_shell_v1", 5,
+    # Scanner order: new_id ('n') goes LAST in the signature, so
+    # varargs are (surface, output, layer, namespace) as generated.
+    [("get_layer_surface", "no?ous",
+      [ctypes.addressof(_LSURF_IFACE), _WL_SURFACE,
+       _iface_ptr("wl_output_interface"), 0, 0]),
+     ("destroy", "", [])],
+    [])
+
+LAYER_TOP, LAYER_OVERLAY = 2, 3
+ANCHOR_TOP, ANCHOR_BOTTOM, ANCHOR_LEFT, ANCHOR_RIGHT = 1, 2, 4, 8
+KB_NONE, KB_EXCLUSIVE = 0, 2
+BTN_LEFT = 0x110
+
+
+def _marshal(proxy, opcode, *args):
+    fn = _wl.wl_proxy_marshal
+    fn.restype = ctypes.c_void_p
+    # Variadic: ctypes would truncate a bare int pointer to C int.
+    return fn(ctypes.c_void_p(proxy), opcode, *args)
+
+
+def _marshal_array_ctor(proxy, opcode, iface, args):
+    """wl_proxy_marshal_array_constructor: explicit wl_argument[]
+    (each slot is a union of pointer/int, 8 bytes here). Avoids
+    ctypes variadic new_id pitfalls entirely."""
+    fn = _wl.wl_proxy_marshal_array_constructor
+    fn.restype = ctypes.c_void_p
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+                   ctypes.c_void_p]
+    arr = (ctypes.c_void_p * 20)()
+    for i, a in enumerate(args):
+        arr[i] = a.value if isinstance(a, ctypes.c_void_p) else a
+    if isinstance(iface, int):
+        iface_arg = ctypes.c_void_p(iface)
+    else:
+        iface_arg = ctypes.byref(iface)
+    return fn(ctypes.c_void_p(proxy), opcode, arr, iface_arg)
+
+
+def _fixed(v):
+    return v / 256.0
+
+
+import mmap as _mmap
+
+
+class Panel:
+    W = 440
+    PAD = 12
+    SLIDER_H = 36
+    BTN_H = 30
+    GAP = 6
+
     def __init__(self):
-        self._syncing = False
-        self._dragging = set()
-        self._pending = {}   # name -> GLib timeout id
-        self._closed = False
-        self._sliders = {}   # key -> (scale, value_label, name_label)
-        self._active = "bright"
+        self.closed = False
+        self.close_at = None
+        self.active = "bright"
+        self.hover = None          # rect id under pointer
+        self.dragging = None       # slider key
+        self.ptr_x = self.ptr_y = -100
+        self.shift = False
+        self.pending = {}          # key -> (pct, deadline)
+        self.values = {}
+        self.muted = False
+        self.sliders = []          # dicts: key,label,lo,hi,rect,track,val
+        self.buttons = []          # dicts: id,label,rect,action
+        self.mute_rect = None
+        self.last_refresh = 0.0
+        self.last_labels_refresh = 0.0
+        self.buffers = []
+        self.cur_buf = None
+        self.W = self.W
+        self.surf_w = self.W
+        self.surf_h = 0
+        self._refresh_state()
+        self._layout()
 
-        # Click-away catch window (below panel), like clipboard-widget.
-        self.catch_win = Gtk.Window()
-        GtkLayerShell.init_for_window(self.catch_win)
-        GtkLayerShell.set_layer(self.catch_win, GtkLayerShell.Layer.OVERLAY)
-        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
-                     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
-            GtkLayerShell.set_anchor(self.catch_win, edge, True)
-        GtkLayerShell.set_keyboard_mode(
-            self.catch_win, GtkLayerShell.KeyboardMode.ON_DEMAND)
-        catch_css = Gtk.CssProvider()
-        catch_css.load_from_data(b"window { background-color: transparent; }")
-        self.catch_win.get_style_context().add_provider(
-            catch_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        catch_ev = Gtk.EventBox()
-        catch_ev.connect("button-press-event", lambda _e, _ev: self._close())
-        self.catch_win.add(catch_ev)
+    # ---------- state ----------
+    def _refresh_state(self):
+        self.values["bright"] = max(5, get_brightness_pct())
+        self.values["out"] = get_output()
+        bmpct, self.muted = get_mic()
+        self.values["mic"] = bmpct
+        self._refresh_labels()
 
-        self.win = Gtk.Window()
-        GtkLayerShell.init_for_window(self.win)
-        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
-        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
-        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
-        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 38)
-        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 8)
-        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
-                     GtkLayerShell.KeyboardMode.ON_DEMAND)
-        GtkLayerShell.set_keyboard_mode(self.win, kb)
-        self.win.set_size_request(440, -1)
-
-        css = Gtk.CssProvider()
-        css.load_from_data(b"""
-          window { background-color: rgba(16,16,16,0.97);
-                   border: 2px solid #A74F5A; border-radius: 12px; }
-          button { background-color: transparent; color: #dedede;
-                   border-radius: 6px; padding: 3px 8px; font-size: 12px; }
-          button:hover { background-color: #A74F5A; color: #ffffff; }
-          label.slider-name { color: #dedede; font-size: 12px; }
-          label.slider-name-active { color: #CD7A86; font-size: 12px;
-                                     font-weight: bold; }
-          scale.slider-active trough { border: 1px solid #CD7A86;
-                                       border-radius: 6px; }
-          label.slider-val { color: #CD7A86; font-size: 12px;
-                             font-weight: bold; }
-          label.hint { color: #9b9b9b; font-size: 10px; font-style: italic; }
-          separator { background-color: #CD7A86; min-height: 2px;
-                      margin-top: 4px; margin-bottom: 4px; }
-        """)
-        self.win.get_style_context().add_provider(
-            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
-                        margin=12)
-        self.win.add(panel)
-
-        # --- sliders ---
-        self.bright_scale, self.bright_val = self._make_slider(
-            panel, "🔆 Brightness", 5, 100, max(5, get_brightness_pct()),
-            "bright", self._apply_brightness)
-        self.out_scale, self.out_val = self._make_slider(
-            panel, "🔊 Sound", 0, 150, get_output(),
-            "out", self._apply_output)
-        mpct, muted = get_mic()
-        self.mic_scale, self.mic_val = self._make_slider(
-            panel, "🎤 Mic", 0, 150, mpct, "mic", self._apply_mic)
-        self.mute_btn = Gtk.Button(label="Unmute" if muted else "Mute")
-        self.mute_btn.set_tooltip_text("Mute/unmute microphone")
-        self.mute_btn.connect("clicked", lambda _b: self._toggle_mute())
-        # mic row gets the mute button appended after the value label
-        mic_row = self.mic_scale.get_parent()
-        mic_row.pack_start(self.mute_btn, False, False, 0)
-        mic_row.show_all()
-
-        panel.pack_start(Gtk.Separator(), False, False, 0)
-
-        # --- buttons grid ---
-        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
-        grid.set_column_homogeneous(True)
-        panel.pack_start(grid, False, False, 0)
-
-        self.audio_btn = Gtk.Button(label="🎧 Audio settings")
-        self.audio_btn.connect(
-            "clicked", lambda _b: self._close_then(["pavucontrol"]))
-        grid.attach(self.audio_btn, 0, 0, 2, 1)
-
-        _raw, _mx, kbd_name = get_kbd()
-        self.kbd_btn = Gtk.Button(
-            label="Keyboard backlight: {}".format(kbd_name))
-        self.kbd_btn.connect("clicked", lambda _b: self._cycle_kbd())
-        grid.attach(self.kbd_btn, 0, 1, 1, 1)
-
-        self.wifi_btn = Gtk.Button(label=get_wifi_label())
-        # label is long; keep the leading "Wi-Fi:" part user-facing
-        self.wifi_btn.connect("clicked", lambda _b: self._toggle_wifi())
-        grid.attach(self.wifi_btn, 1, 1, 1, 1)
-
-        self.bt_btn = Gtk.Button(label=get_bt_label())
-        self.bt_btn.connect("clicked", lambda _b: self._toggle_bt())
-        grid.attach(self.bt_btn, 0, 2, 1, 1)
-
-        self.net_btn = Gtk.Button(label="Wi-Fi networks…")
-        self.net_btn.connect("clicked", lambda _b: self._wifi_networks())
-        grid.attach(self.net_btn, 1, 2, 1, 1)
-
+    def _refresh_labels(self):
+        _r, _m, kbd_name = get_kbd()
         batpct, lim_start, lim_end = get_battery()
-        self.bat_btn = Gtk.Button(
-            label=battery_button_label(batpct, lim_start, lim_end))
-        _ck, _cl = charge_preset(lim_start, lim_end)
-        self.bat_btn.set_tooltip_text(
-            "Charging limit: {} (charge {}%-{}%) — tap to cycle "
-            "Full/Balanced/Saver".format(_cl, lim_start, lim_end))
-        self.bat_btn.connect("clicked", lambda _b: self._cycle_battery())
-        grid.attach(self.bat_btn, 0, 3, 1, 1)
+        self.label_map = {
+            "kbd": "Keyboard backlight: {}".format(kbd_name),
+            "wifi": get_wifi_label().replace("(tap to turn off)", "")
+                                     .replace("(tap to turn on)", ""),
+            "bt": get_bt_label().replace("(tap to turn on)", "")
+                                .replace("(tap to turn off)", ""),
+            "battery": battery_button_label(batpct, lim_start, lim_end),
+        }
 
-        self.gs_btn = Gtk.Button(label="Phone (GSConnect)")
-        self.gs_btn.connect("clicked", lambda _b: self._close_then(
-            ["gtk-launch",
-             "org.gnome.Shell.Extensions.GSConnect.Preferences"]))
-        grid.attach(self.gs_btn, 1, 3, 1, 1)
+    # ---------- layout ----------
+    def _layout(self):
+        self.sliders = []
+        self.buttons = []
+        x0 = self.PAD
+        cw = self.W - 2 * self.PAD
+        y = self.PAD
+        specs = [("bright", "Brightness", 5, 100, False),
+                 ("out", "Sound", 0, 150, False),
+                 ("mic", "Mic", 0, 150, True)]
+        for key, label, lo, hi, has_mute in specs:
+            val_w = 46
+            mute_w = 64 if has_mute else 0
+            track_x = x0 + 118
+            track_w = cw - 118 - val_w - mute_w
+            rect = (x0, y, cw, self.SLIDER_H)
+            track = (track_x, y + self.SLIDER_H // 2, track_w)
+            self.sliders.append(dict(key=key, label=label, lo=lo, hi=hi,
+                                     rect=rect, track=track, val_w=val_w,
+                                     mute_w=mute_w))
+            if has_mute:
+                self.mute_rect = (x0 + cw - mute_w + 6, y + 3,
+                                  mute_w - 6, self.SLIDER_H - 6)
+            y += self.SLIDER_H + 4
+        y += 6
+        self.seps = [y]
+        y += 10
+        col_w = (cw - self.GAP) // 2
+        rows = [
+            [("audio", "Audio settings", 2)],
+            [("kbd", None, 1), ("wifi", None, 1)],
+            [("bt", None, 1), ("wifi-nets", "Wi-Fi networks...", 1)],
+            [("battery", None, 1), ("phone", "Phone (GSConnect)", 1)],
+            [("tailscale", "Tailscale...", 2)],
+        ]
+        for row in rows:
+            cx = x0
+            for bid, label, span in row:
+                w = cw if span == 2 else col_w
+                self.buttons.append(dict(
+                    id=bid, label=label,
+                    rect=(cx, y, w, self.BTN_H), action=bid))
+                cx += w + self.GAP
+            y += self.BTN_H + self.GAP
+        y += 4
+        self.seps.append(y)
+        y += 10
+        pw = (cw - 3 * self.GAP) // 4
+        for i, (bid, label) in enumerate([
+                ("suspend", "Suspend"), ("logout", "Logout"),
+                ("reboot", "Reboot"), ("shutdown", "Shutdown")]):
+            self.buttons.append(dict(
+                id=bid, label=label, action=bid,
+                rect=(x0 + i * (pw + self.GAP), y, pw, self.BTN_H)))
+        y += self.BTN_H + 8
+        self.hint_rect = (x0, y, cw, 18)
+        y += 18 + self.PAD
+        self.surf_h = y
 
-        self.ts_btn = Gtk.Button(label="Tailscale…")
-        self.ts_btn.connect("clicked", lambda _b: self._close_then(
-            [os.path.join(HOME, ".local/bin/tailscale-menu")]))
-        grid.attach(self.ts_btn, 0, 4, 2, 1)
+    # ---------- drawing ----------
+    @staticmethod
+    def _rr(ctx, x, y, w, h, r):
+        ctx.new_path()
+        ctx.arc(x + w - r, y + r, r, -1.5708, 0)
+        ctx.arc(x + w - r, y + h - r, r, 0, 1.5708)
+        ctx.arc(x + r, y + h - r, r, 1.5708, 3.1416)
+        ctx.arc(x + r, y + r, r, 3.1416, 4.7124)
+        ctx.close_path()
 
-        panel.pack_start(Gtk.Separator(), False, False, 0)
+    def _text(self, ctx, s, x, y, size=12, color="#dedede", bold=False,
+              align="left", maxw=None):
+        ctx.select_font_face("DejaVu Sans",
+                             cairo.FONT_SLANT_NORMAL,
+                             cairo.FONT_WEIGHT_BOLD if bold
+                             else cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(size)
+        if maxw:
+            while s and ctx.text_extents(s).x_advance > maxw:
+                s = s[:-1]
+            if s != (self._cur_text or ""):
+                s = s.rstrip() + "…"
+        ext = ctx.text_extents(s)
+        if align == "center":
+            x -= ext.x_advance / 2
+        elif align == "right":
+            x -= ext.x_advance
+        ctx.set_source_rgb(*self._rgb(color))
+        ctx.move_to(x, y + ext.height / 2)
+        ctx.show_text(s)
+        return s
 
-        power = Gtk.Grid(column_spacing=6, row_spacing=6)
-        power.set_column_homogeneous(True)
-        panel.pack_start(power, False, False, 0)
-        for i, (label, cmd) in enumerate([
-                ("Suspend", ["loginctl", "suspend"]),
-                ("Logout", ["labwc", "-e"]),
-                ("Reboot", ["loginctl", "reboot"]),
-                ("Shutdown", ["loginctl", "poweroff"])]):
-            btn = Gtk.Button(label=label)
-            btn.connect("clicked", lambda _b, c=cmd: self._close_then(c))
-            power.attach(btn, i, 0, 1, 1)
+    @staticmethod
+    def _rgb(hexv):
+        h = hexv.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
-        hint = Gtk.Label(label="←/→ adjust · Tab switches slider · "
-                               "click/drag slider · Esc closes")
-        hint.get_style_context().add_class("hint")
-        hint.set_xalign(0.5)
-        panel.pack_start(hint, False, False, 0)
+    def draw(self, w, h):
+        """Render into a fresh bytearray (ARGB32, stride w*4)."""
+        data = bytearray(w * h * 4)
+        surf = cairo.ImageSurface.create_for_data(
+            data, cairo.FORMAT_ARGB32, w, h, w * 4)
+        ctx = cairo.Context(surf)
+        # panel background + border
+        self._rr(ctx, 1, 1, w - 2, h - 2, 12)
+        ctx.set_source_rgba(16 / 255, 16 / 255, 16 / 255, 0.97)
+        ctx.fill_preserve()
+        ctx.set_line_width(2)
+        ctx.set_source_rgb(*self._rgb("#A74F5A"))
+        ctx.stroke()
+        # sliders
+        for s in self.sliders:
+            x, y, rw, rh = s["rect"]
+            active = s["key"] == self.active
+            self._cur_text = s["label"]
+            self._text(ctx, s["label"], x, y + rh // 2, 12,
+                       "#CD7A86" if active else "#dedede", bold=active,
+                       maxw=112)
+            tx, ty, tw = s["track"]
+            th = 6
+            val = self.values[s["key"]]
+            frac = 0.0 if s["hi"] == s["lo"] else \
+                (val - s["lo"]) / (s["hi"] - s["lo"])
+            if active:
+                self._rr(ctx, tx - 4, ty - th // 2 - 4, tw + 8, th + 8, 6)
+                ctx.set_line_width(1)
+                ctx.set_source_rgb(*self._rgb("#CD7A86"))
+                ctx.stroke()
+            self._rr(ctx, tx, ty - th // 2, tw, th, 3)
+            ctx.set_source_rgb(*self._rgb("#3a3a3a"))
+            ctx.fill()
+            if frac > 0:
+                self._rr(ctx, tx, ty - th // 2,
+                         max(6.0, tw * frac), th, 3)
+                ctx.set_source_rgb(*self._rgb("#A74F5A"))
+                ctx.fill()
+            kx = tx + tw * frac
+            ctx.arc(kx, ty, 9, 0, 6.2832)
+            ctx.set_source_rgb(*self._rgb("#CD7A86"))
+            ctx.fill()
+            ctx.set_line_width(1.5)
+            ctx.set_source_rgb(*self._rgb("#dedede"))
+            ctx.stroke()
+            self._cur_text = "{}%".format(val)
+            self._text(ctx, "{}%".format(val),
+                       x + rw - s["val_w"] - s["mute_w"], y + rh // 2, 12,
+                       "#CD7A86", bold=True, align="right")
+            if s["mute_w"]:
+                self._draw_button(ctx, self.mute_rect,
+                                  "Unmute" if self.muted else "Mute",
+                                  self.hover == "mute")
+        # separators
+        for sy in self.seps:
+            ctx.set_line_width(2)
+            ctx.set_source_rgb(*self._rgb("#CD7A86"))
+            ctx.move_to(self.PAD, sy)
+            ctx.line_to(self.W - self.PAD, sy)
+            ctx.stroke()
+        # buttons
+        for b in self.buttons:
+            label = b["label"] or self.label_map.get(b["id"], b["id"])
+            self._draw_button(ctx, b["rect"], label,
+                              self.hover == b["id"])
+        self._cur_text = "hint"
+        self._text(ctx, "←/→ adjust · Tab switches slider · Esc closes",
+                   self.W // 2, self.hint_rect[1] + 9, 10, "#9b9b9b",
+                   align="center")
+        surf.flush()
+        surf.finish()
+        return data
 
-        self.win.connect("key-press-event", self._on_key)
-        self.win.connect("delete-event", lambda _w, _e: self._close())
-
-        self._set_active("bright")
-        self.catch_win.show_all()
-        self.win.show_all()
-
-        # Refresh slider values if changed externally (Fn keys, waybar
-        # wheel, pavucontrol) — cheap getters, skipped while dragging.
-        GLib.timeout_add(700, self._refresh)
-
-    # ---------- sliders ----------
-
-    def _make_slider(self, panel, name, lo, hi, initial, key, apply_fn):
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        panel.pack_start(row, False, False, 0)
-        lbl = Gtk.Label(label=name)
-        lbl.get_style_context().add_class("slider-name")
-        lbl.set_size_request(118, -1)
-        lbl.set_xalign(0)
-        row.pack_start(lbl, False, False, 0)
-
-        adj = Gtk.Adjustment(value=initial, lower=lo, upper=hi,
-                             step_increment=1, page_increment=10)
-        scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL,
-                          adjustment=adj)
-        # Scales are not focusable: arrow keys are handled at window
-        # level for the "active" slider (Gtk focus proved unreliable
-        # here — a focused scale is not guaranteed in layer-shell).
-        # Mouse drag and wheel adjusting are unaffected.
-        scale.set_can_focus(False)
-        scale.set_draw_value(False)
-        scale.set_size_request(170, -1)
-        scale.set_tooltip_text(
-            "←/→ or ↑/↓ adjust · PgUp/PgDn faster · Home/End min/max")
-        row.pack_start(scale, True, True, 0)
-
-        val = Gtk.Label(label="{}%".format(initial))
-        val.get_style_context().add_class("slider-val")
-        val.set_size_request(42, -1)
-        val.set_xalign(1)
-        row.pack_start(val, False, False, 0)
-
-        def on_changed(_s, v=val, k=key, fn=apply_fn):
-            if self._syncing:
-                return
-            pct = int(round(adj.get_value()))
-            v.set_text("{}%".format(pct))
-            self._debounced(k, pct, fn)
-
-        scale.connect("value-changed", on_changed)
-
-        def on_press(_s, event, k=key, sc=scale, a=adj):
-            self._dragging.add(k)
-            self._set_active(k)
-            # Click-to-position: stock Gtk trough clicks only page
-            # ±page_increment; jump to the clicked point instead.
-            # Returning False lets Gtk's own press handling run next,
-            # starting a drag from the (now repositioned) knob.
-            try:
-                start, end = sc.get_slider_range()
-                if end > start:
-                    frac = (event.x - start) / (end - start)
-                    frac = max(0.0, min(1.0, frac))
-                    a.set_value(a.get_lower()
-                                + frac * (a.get_upper() - a.get_lower()))
-            except Exception:
-                pass
-            return False
-
-        def on_scroll(_s, _e, k=key):
-            self._set_active(k)
-            return False
-
-        scale.connect("button-press-event", on_press)
-        scale.connect("button-release-event",
-                      lambda _s, _e, k=key: self._dragging.discard(k))
-        scale.connect("scroll-event", on_scroll)
-        self._sliders[key] = (scale, val, lbl)
-        return scale, val
-
-    def _set_active(self, key):
-        self._active = key
-        for k, (scale, _val, lbl) in self._sliders.items():
-            if k == key:
-                scale.get_style_context().add_class("slider-active")
-                lbl.get_style_context().add_class("slider-name-active")
-            else:
-                scale.get_style_context().remove_class("slider-active")
-                lbl.get_style_context().remove_class("slider-name-active")
-
-    def _debounced(self, key, pct, fn):
-        old = self._pending.pop(key, None)
-        if old:
-            GLib.source_remove(old)
-        self._pending[key] = GLib.timeout_add(
-            90, lambda: (fn(pct), self._pending.pop(key, None), False)[-1])
-
-    def _apply_brightness(self, pct):
-        run(["brightnessctl", "-d", "intel_backlight",
-             "set", "{}%".format(pct), "-q"])
-
-    def _apply_output(self, pct):
-        run(["wpctl", "set-volume", "-l", "1.5",
-             "@DEFAULT_AUDIO_SINK@", "{}%".format(pct)])
-
-    def _apply_mic(self, pct):
-        run(["wpctl", "set-volume", "-l", "1.5",
-             "@DEFAULT_AUDIO_SOURCE@", "{}%".format(pct)])
-
-    def _set_slider(self, scale, val, pct):
-        self._syncing = True
-        try:
-            scale.get_adjustment().set_value(pct)
-            val.set_text("{}%".format(pct))
-        finally:
-            self._syncing = False
-
-    def _refresh(self):
-        if self._closed:
-            return False
-        # Skip a slider while it is being dragged OR while a debounced
-        # apply from an arrow/drag change is still pending, so the
-        # refresh can't overwrite (and lose) the user's adjustment.
-        if "bright" not in self._dragging and "bright" not in self._pending:
-            self._set_slider(self.bright_scale, self.bright_val,
-                             max(5, get_brightness_pct()))
-        if "out" not in self._dragging and "out" not in self._pending:
-            self._set_slider(self.out_scale, self.out_val, get_output())
-        if "mic" not in self._dragging and "mic" not in self._pending:
-            mpct, muted = get_mic()
-            self._set_slider(self.mic_scale, self.mic_val, mpct)
-            self.mute_btn.set_label("Unmute" if muted else "Mute")
-        return True
-
-    # ---------- button actions ----------
-
-    def _toggle_mute(self):
-        run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-        _pct, muted = get_mic()
-        self.mute_btn.set_label("Unmute" if muted else "Mute")
-
-    def _cycle_kbd(self):
-        raw, mx, _name = get_kbd()
-        nxt = (raw + 1) % (mx + 1)
-        run(["brightnessctl", "-d", "tpacpi::kbd_backlight",
-             "set", str(nxt), "-q"])
-        _r, _m, name = get_kbd()
-        self.kbd_btn.set_label("Keyboard backlight: {}".format(name))
-
-    def _toggle_wifi(self):
-        run(["nmcli", "radio", "wifi", "toggle"], timeout=15)
-        self.wifi_btn.set_label(get_wifi_label())
-
-    def _toggle_bt(self):
-        run(["rfkill", "toggle", "bluetooth"])
-        self.bt_btn.set_label(get_bt_label())
-
-    def _cycle_battery(self):
-        _pct, start, stop = get_battery()
-        cur_key, _label = charge_preset(start, stop)
-        keys = [p[0] for p in CHARGE_PRESETS]
-        if cur_key in keys:
-            nxt = CHARGE_PRESETS[(keys.index(cur_key) + 1) % len(keys)]
+    def _draw_button(self, ctx, rect, label, hovered):
+        x, y, w, h = rect
+        self._rr(ctx, x, y, w, h, 6)
+        if hovered:
+            ctx.set_source_rgb(*self._rgb("#A74F5A"))
+            ctx.fill()
         else:
-            nxt = CHARGE_PRESETS[0]
-        key, label, s, e = nxt
-        r = run(["sudo", "-n", CHARGE_HELPER, key], timeout=15)
-        if r is not None and r.returncode == 0:
-            pct2, start2, stop2 = get_battery()
-            self.bat_btn.set_label(
-                battery_button_label(pct2, start2, stop2))
-            spawn(["notify-send", "Charging limit",
-                   "{}: charge {}%-{}% (applies now and after reboot)".format(
-                       label, s, e)])
+            ctx.set_line_width(1)
+            ctx.set_source_rgb(*self._rgb("#555555"))
+            ctx.stroke()
+        self._cur_text = label
+        self._text(ctx, label, x + w // 2, y + h // 2, 12,
+                   "#ffffff" if hovered else "#dedede", align="center",
+                   maxw=w - 12)
+
+    # ---------- hit testing ----------
+    def _slider_at(self, x, y):
+        for s in self.sliders:
+            rx, ry, rw, rh = s["rect"]
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                return s
+        return None
+
+    def _button_at(self, x, y):
+        if self.mute_rect:
+            rx, ry, rw, rh = self.mute_rect
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                return "mute"
+        for b in self.buttons:
+            rx, ry, rw, rh = b["rect"]
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                return b["id"]
+        return None
+
+    def _slider_value_at(self, s, x):
+        tx, _ty, tw = s["track"]
+        # knob radius travel like Gtk: allow clicking the full track
+        frac = max(0.0, min(1.0, (x - tx) / max(1, tw)))
+        return int(round(s["lo"] + frac * (s["hi"] - s["lo"])))
+
+    # ---------- actions ----------
+    def _apply(self, key, pct):
+        if key == "bright":
+            run(["brightnessctl", "-d", "intel_backlight",
+                 "set", "{}%".format(pct), "-q"])
+        elif key == "out":
+            run(["wpctl", "set-volume", "-l", "1.5",
+                 "@DEFAULT_AUDIO_SINK@", "{}%".format(pct)])
+        elif key == "mic":
+            run(["wpctl", "set-volume", "-l", "1.5",
+                 "@DEFAULT_AUDIO_SOURCE@", "{}%".format(pct)])
+
+    def _set_value(self, key, pct, debounce=True):
+        s = next(s for s in self.sliders if s["key"] == key)
+        pct = max(s["lo"], min(s["hi"], pct))
+        self.values[key] = pct
+        if debounce:
+            self.pending[key] = (pct, time.monotonic() + 0.09)
         else:
-            installer = os.path.join(
-                HOME, "Projects/labwc/install-battery-limit-helper.sh")
-            spawn(["notify-send", "-u", "critical",
-                   "Battery charging limit",
-                   "Could not apply preset (root helper not installed?). "
-                   "One-time setup: sudo sh {}".format(installer)])
-
-    def _wifi_networks(self):
-        script = (
-            "nets=$(nmcli -t -f SSID,SIGNAL device wifi list 2>/dev/null "
-            "| awk -F: '!seen[$1]++ {print $1 \" (\" $2 \"%)\"}'); "
-            "net=$(printf '%s\\n' \"$nets\" | fuzzel --dmenu "
-            "--prompt='Wi-Fi: '); "
-            "ssid=$(printf '%s' \"$net\" | sed 's/ ([0-9]*%)$//'); "
-            "[ -n \"$ssid\" ] && ghostty -e sh -c "
-            "\"nmcli device wifi connect '$ssid'; sleep 3\""
-        )
-        self._close_then(["sh", "-c", script])
-
-    # ---------- lifecycle ----------
-
-    def _on_key(self, _win, event):
-        kv = event.keyval
-        if kv == Gdk.KEY_Escape:
-            self._close()
-            return True
-        if kv in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
-            order = ["bright", "out", "mic"]
-            nxt = order[(order.index(self._active) + 1) % len(order)]
-            self._set_active(nxt)
-            return True
-        scale, _val, _lbl = self._sliders[self._active]
-        adj = scale.get_adjustment()
-        step = 10 if (event.state & Gdk.ModifierType.SHIFT_MASK) else 1
-        delta = None
-        if kv in (Gdk.KEY_Right, Gdk.KEY_Up):
-            delta = step
-        elif kv in (Gdk.KEY_Left, Gdk.KEY_Down):
-            delta = -step
-        elif kv == Gdk.KEY_Page_Up:
-            delta = 10
-        elif kv == Gdk.KEY_Page_Down:
-            delta = -10
-        elif kv == Gdk.KEY_Home:
-            adj.set_value(adj.get_lower())
-            return True
-        elif kv == Gdk.KEY_End:
-            adj.set_value(adj.get_upper())
-            return True
-        if delta is not None:
-            v = adj.get_value() + delta
-            v = max(adj.get_lower(), min(adj.get_upper(), v))
-            adj.set_value(v)  # fires value-changed -> label + apply
-            return True
-        return False
+            self._apply(key, pct)
 
     def _close_then(self, cmd):
-        # Spawn FIRST, then close: scheduling the spawn after
-        # Gtk.main_quit() meant the timer never fired and the button
-        # did nothing. The panel closes 180ms later; the new UI
-        # (fuzzel menu, pavucontrol) is a detached session and gets
-        # keyboard focus once the panel unmaps.
+        # Spawn FIRST, then close (old Gtk lesson): scheduling the
+        # spawn after teardown meant the timer never fired.
         spawn(cmd)
-        GLib.timeout_add(180, lambda: (self._close(), False)[-1])
+        self.close_at = time.monotonic() + 0.18
 
-    def _close(self):
-        if self._closed:
+    def _activate(self, bid):
+        if bid == "mute":
+            toggle_mute()
+            _p, self.muted = get_mic()
+        elif bid == "audio":
+            if shutil.which("pavucontrol"):
+                self._close_then(["pavucontrol"])
+            else:
+                notify("Audio settings", "pavucontrol is not installed")
+                return
+        elif bid == "kbd":
+            cycle_kbd(); self._refresh_labels()
+        elif bid == "wifi":
+            toggle_wifi(); self._refresh_labels()
+        elif bid == "wifi-nets":
+            script = os.path.abspath(__file__)
+            self._close_then([sys.executable, script, "--wifi-nets"])
+        elif bid == "bt":
+            toggle_bt(); self._refresh_labels()
+        elif bid == "battery":
+            cycle_battery(); self._refresh_labels()
+        elif bid == "phone":
+            if shutil.which("gtk-launch"):
+                self._close_then(["gtk-launch",
+                    "org.gnome.Shell.Extensions.GSConnect.Preferences"])
+            else:
+                notify("Phone (GSConnect)", "GSConnect is not installed")
+                return
+        elif bid == "tailscale":
+            script = shutil.which("tailscale-menu") or os.path.join(
+                HOME, ".local/bin/tailscale-menu")
+            if os.path.exists(script):
+                self._close_then([script])
+            else:
+                notify("Tailscale", "tailscale-menu not found")
+                return
+        elif bid in POWER:
+            self._close_then(POWER[bid])
             return
-        self._closed = True
-        for tid in self._pending.values():
-            GLib.source_remove(tid)
-        self._pending.clear()
+        else:
+            return
+        if bid not in POWER and bid not in ("audio", "wifi-nets",
+                                            "phone", "tailscale"):
+            pass
+
+
+def _dbg(*a):
+    if os.environ.get("QM_DEBUG"):
+        print("qm:", *a, file=sys.stderr, flush=True)
+
+
+def _run_panel():
+    app = Panel()
+    q = WaylandPanel(app)
+    try:
+        q.run()
+    finally:
+        q.close()
+
+
+class WaylandPanel:
+    """Wayland plumbing: registry, two layer surfaces, input, loop."""
+
+    def __init__(self, app):
+        self.app = app
+        self.display = _wl.wl_display_connect(None)
+        if not self.display:
+            raise RuntimeError("cannot connect to Wayland display")
+        self.compositor = None
+        self.shm = None
+        self.seat = None
+        self.layer_shell = None
+        self.output = None
+        self.pointer = None
+        self.keyboard = None
+        self.cursor_img = None
+        self.cursor_buf = None
+        self.cursor_hot = (0, 0)
+        self._ptr_surface = None
+        self._keep = []
+        self.fd = _wl.wl_display_get_fd(self.display)
+        self._registry()
+
+    # -- setup --
+    def _registry(self):
+        _dbg("registry start")
+        # wl_display_get_registry is a header inline: opcode 1 on the
+        # display proxy creating a wl_registry.
+        _fn = _wl.wl_proxy_marshal_constructor
+        _fn.restype = ctypes.c_void_p
+        reg = _fn(ctypes.c_void_p(self.display), 1,
+                  ctypes.c_void_p(_iface_ptr("wl_registry_interface")))
+        GB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint)
+        GC = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint)
+
+        def global_(data, registry, name, interface, version):
+            iface_s = interface.decode() if interface else ""
+            want = None
+            _dbg("global", name, iface_s, version)
+            if iface_s == "wl_compositor":
+                want = (_iface_ptr("wl_compositor_interface"), 4)
+            elif iface_s == "wl_shm":
+                want = (_iface_ptr("wl_shm_interface"), 1)
+            elif iface_s == "wl_seat":
+                want = (_iface_ptr("wl_seat_interface"), 5)
+            elif iface_s == "wl_output":
+                want = (_iface_ptr("wl_output_interface"), 4)
+            elif iface_s == "zwlr_layer_shell_v1":
+                want = (ctypes.byref(_LS_IFACE), 5)
+                want = (ctypes.addressof(_LS_IFACE), 5)
+            if want is None:
+                return
+            # wl_registry_bind is a header inline (opcode 0):
+            # marshal_constructor(registry, 0, iface, name, iface_name,
+            # version). iface struct's first field is its name.
+            _fn = _wl.wl_proxy_marshal_constructor
+            _fn.restype = ctypes.c_void_p
+            ptr = _fn(ctypes.c_void_p(registry), 0, ctypes.c_void_p(want[0]),
+                      ctypes.c_uint(name),
+                      ctypes.c_char_p(interface),
+                      ctypes.c_uint(min(version, want[1])))
+            _dbg("global", name, iface_s, version)
+            if iface_s == "wl_compositor":
+                self.compositor = ptr
+            elif iface_s == "wl_shm":
+                self.shm = ptr
+            elif iface_s == "wl_seat":
+                self.seat = ptr
+            elif iface_s == "wl_output":
+                if not getattr(self, "output", None):
+                    self.output = ptr
+            elif iface_s == "zwlr_layer_shell_v1":
+                self.layer_shell = ptr
+
+        self._reg_global = GB(global_)
+        self._reg_remove = GC(lambda *a: None)
+        lst = (ctypes.c_void_p * 2)()
+        lst[0] = ctypes.cast(self._reg_global, ctypes.c_void_p).value
+        lst[1] = ctypes.cast(self._reg_remove, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(reg, lst, None)
+        _wl.wl_display_roundtrip(self.display)
+        _dbg("registry done", bool(self.compositor), bool(self.shm), bool(self.seat), bool(self.layer_shell))
+        if not (self.compositor and self.shm and self.layer_shell):
+            raise RuntimeError("missing wl_compositor/wl_shm/layer-shell")
+        _dbg("load cursor")
+        self._load_cursor()
+        _dbg("cursor done", self.cursor_buf)
+        _dbg("make surfaces")
+        self._make_surfaces()
+        _dbg("surfaces done")
+        if self.seat:
+            _dbg("bind seat")
+            self._bind_seat()
+            _dbg("seat done", self.pointer, self.keyboard)
+
+    def _load_cursor(self):
         try:
-            self.catch_win.destroy()
+            theme = _wl_cursor.wl_cursor_theme_load(b"default", 24,
+                                                    self.shm)
+            cur = _wl_cursor.wl_cursor_theme_get_cursor(theme, b"left_ptr")
+            if cur:
+                img = _cursor_image(cur, 0)
+                self.cursor_img = img
+                self.cursor_buf = _wl_cursor.wl_cursor_image_get_buffer(img)
+                self.cursor_hot = _cursor_hotspot(img)
+                # set_cursor takes a wl_surface, not the buffer:
+                # create a dedicated cursor surface holding the image.
+                self.cursor_surf = _marshal_array_ctor(
+                    self.compositor, 0,
+                    _iface_ptr("wl_surface_interface"), [0])
+                _marshal(self.cursor_surf, 1,
+                         ctypes.c_void_p(self.cursor_buf),
+                         ctypes.c_int(0), ctypes.c_int(0))   # attach
+                _marshal(self.cursor_surf, 6)                # commit
+        except Exception:
+            self.cursor_buf = None
+
+    def _new_surface(self, name, configure_cb):
+        # wl_compositor.create_surface (opcode 0, sig "n"): array
+        # constructor with a single placeholder slot for the new id.
+        return _marshal_array_ctor(
+            self.compositor, 0, _iface_ptr("wl_surface_interface"), [0])
+
+    def _make_layer(self, surface, layer, namespace, anchors, margins,
+                    kb_mode, w, h, configure):
+        ls = _marshal_array_ctor(
+            self.layer_shell, 0, _LSURF_IFACE,
+            [0, surface, 0, layer,
+             ctypes.cast(ctypes.c_char_p(namespace),
+                         ctypes.c_void_p).value, 0])
+        # listeners (configure, closed)
+        Cfg = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
+        Cls = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+
+        def on_configure(data, proxy, serial, width, height):
+            _dbg("configure", namespace, serial, width, height)
+            configure(serial, width, height)
+
+        def on_closed(data, proxy):
+            self.app.closed = True
+
+        self._cfg = Cfg(on_configure)
+        self._cls = Cls(on_closed)
+        lst = (ctypes.c_void_p * 2)()
+        lst[0] = ctypes.cast(self._cfg, ctypes.c_void_p).value
+        lst[1] = ctypes.cast(self._cls, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(ls, lst, None)
+        _marshal(ls, 1, ctypes.c_uint(anchors))                 # set_anchor
+        _marshal(ls, 3, ctypes.c_int(margins[0]), ctypes.c_int(margins[1]),
+                 ctypes.c_int(margins[2]), ctypes.c_int(margins[3]))
+        _marshal(ls, 4, ctypes.c_uint(kb_mode))  # keyboard_interactivity
+        _marshal(ls, 0, ctypes.c_uint(w), ctypes.c_uint(h))     # set_size
+        return ls
+
+    def _set_input_region(self, surface, w, h):
+        """wl_surface input region: defaults to EMPTY, so layer
+        surfaces get no pointer events until this is set."""
+        region = _marshal_array_ctor(
+            self.compositor, 1, _iface_ptr("wl_region_interface"), [0])
+        if not region:
+            return
+        _marshal(region, 1, ctypes.c_int(0), ctypes.c_int(0),
+                 ctypes.c_int(w), ctypes.c_int(h))       # wl_region.add=1
+        _dbg('set_input_region', hex(surface or 0), w, h, 'region', hex(region or 0))
+        _marshal(surface, 5, ctypes.c_void_p(region))    # set_input_region
+        _marshal(region, 0)                              # region.destroy
+
+    def _catch_configure(self, serial, w, h):
+        _marshal(self.catch_ls, 6, ctypes.c_uint(serial))
+        if w and h and not getattr(self, "_catch_region_set", False):
+            self._catch_region_set = True
+            self._set_input_region(self.catch_surf, w, h)
+        # A layer surface with no buffer is never mapped (no input):
+        # give the catcher a 1x1 transparent buffer so it receives
+        # pointer events over the whole output.
+        if not getattr(self, "_catch_buf", None):
+            bw, bh = (w or 1), (h or 1)
+            fd = os.memfd_create("quick-menu-catch", 0)
+            os.ftruncate(fd, bw * bh * 4)
+            pool = _marshal_array_ctor(
+                self.shm, 0, _iface_ptr("wl_shm_pool_interface"),
+                [0, fd, bw * bh * 4])
+            self._catch_buf = _marshal_array_ctor(
+                pool, 0, _iface_ptr("wl_buffer_interface"),
+                [0, 0, bw, bh, bw * 4, 0])
+            self._catch_fd = fd
+        _marshal(self.catch_surf, 1, ctypes.c_void_p(self._catch_buf),
+                 ctypes.c_int(0), ctypes.c_int(0))   # attach
+        _marshal(self.catch_surf, 6)                  # commit
+
+    def _make_surfaces(self):
+        # click-catcher first (below), fullscreen, no keyboard
+        self.catch_surf = self._new_surface(b"catch", None)
+        self.catch_ls = self._make_layer(
+            self.catch_surf, LAYER_OVERLAY, b"quick-menu-catch",
+            ANCHOR_TOP | ANCHOR_BOTTOM | ANCHOR_LEFT | ANCHOR_RIGHT,
+            (0, 0, 0, 0), KB_NONE, 0, 0,
+            lambda serial, w, h: self._catch_configure(serial, w, h))
+        # panel
+        self.panel_surf = self._new_surface(b"panel", None)
+        self.panel_ls = self._make_layer(
+            self.panel_surf, LAYER_OVERLAY, b"quick-menu",
+            ANCHOR_TOP | ANCHOR_RIGHT, (38, 8, 0, 0), KB_EXCLUSIVE,
+            self.app.W, self.app.surf_h,
+            lambda serial, w, h: self._on_configure(serial, w, h))
+        self._set_input_region(self.panel_surf, self.app.W,
+                               self.app.surf_h)
+        _marshal(self.panel_surf, 6)
+        _marshal(self.catch_surf, 6)
+        _wl.wl_display_flush(self.display)
+
+    def _bind_seat(self):
+        # wl_seat listener first: capabilities arrive after binding.
+        Cap = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_uint)
+        Name = Cap
+        self._seat_caps = [0]
+
+        def caps(data, proxy, capabilities):
+            self._seat_caps[0] = capabilities
+        self._seat_cap_cb = Cap(caps)
+        self._seat_name_cb = Name(lambda *a: None)
+        lst = (ctypes.c_void_p * 2)()
+        lst[0] = ctypes.cast(self._seat_cap_cb, ctypes.c_void_p).value
+        lst[1] = ctypes.cast(self._seat_name_cb, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(self.seat, lst, None)
+        _wl.wl_display_roundtrip(self.display)
+        PIFACE = _iface_ptr("wl_pointer_interface")
+        KIFACE = _iface_ptr("wl_keyboard_interface")
+
+        def ctor(proxy, opcode, iface):
+            fn = _wl.wl_proxy_marshal_constructor
+            fn.restype = ctypes.c_void_p
+            return fn(ctypes.c_void_p(proxy), opcode, ctypes.c_void_p(iface))
+
+        caps = self._seat_caps[0] or 3
+        if caps & 1:
+            self.pointer = ctor(self.seat, 0, PIFACE)
+            self._ptr_listeners()
+        if caps & 2:
+            self.keyboard = ctor(self.seat, 1, KIFACE)
+            self._kbd_listeners()
+
+    # -- listeners --
+    def _set_cursor(self, serial):
+        surf = getattr(self, "cursor_surf", None)
+        if surf:
+            _marshal(self.pointer, 0, ctypes.c_uint(serial),
+                     ctypes.c_void_p(surf),
+                     ctypes.c_int(self.cursor_hot[0]),
+                     ctypes.c_int(self.cursor_hot[1]))
+
+    def _ptr_listeners(self):
+        E = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_void_p, ctypes.c_int,
+                             ctypes.c_int)
+        L = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint)
+        M = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_int, ctypes.c_int)
+        B = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                             ctypes.c_uint)
+        A = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
+        app = self.app
+
+        def enter(data, proxy, serial, surface, x, y):
+            _dbg('ptr enter surf=%#x panel=%#x' % (surface or 0, self.panel_surf or 0))
+            self._ptr_surface = surface
+            self._set_cursor(serial)
+
+        def motion(data, proxy, time_, x, y):
+            _dbg('motion', _fixed(x), _fixed(y))
+            app.ptr_x, app.ptr_y = _fixed(x), _fixed(y)
+            s = app._slider_at(app.ptr_x, app.ptr_y)
+            if app.dragging and s and s["key"] == app.dragging:
+                app._set_value(app.dragging,
+                               app._slider_value_at(s, app.ptr_x))
+                self._redraw_soft()
+                return
+            hit = app._button_at(app.ptr_x, app.ptr_y)
+            new_hover = hit or (s["key"] if s else None)
+            if new_hover != app.hover:
+                app.hover = new_hover
+                if s:
+                    app.active = s["key"]
+                self._redraw_soft()
+
+        def button(data, proxy, serial, time_, btn, state):
+            if btn != BTN_LEFT:
+                return
+            if getattr(self, "_ptr_surface", None) != self.panel_surf:
+                if state == 1:
+                    app.closed = True
+                return
+            if state == 0:      # released
+                app.dragging = None
+                return
+            x, y = app.ptr_x, app.ptr_y
+            if app.mute_rect and app._button_at(x, y) == "mute":
+                app._activate("mute"); self._redraw()
+                return
+            s = app._slider_at(x, y)
+            if s:
+                app.active = s["key"]
+                app.dragging = s["key"]
+                app._set_value(s["key"],
+                               app._slider_value_at(s, x))
+                self._redraw_soft()
+                return
+            hit = app._button_at(x, y)
+            if hit:
+                app.hover = hit
+                app._activate(hit)
+                if not app.closed and app.close_at is None:
+                    self._redraw()
+                return
+            # click on the panel itself but no widget: ignore
+
+        def axis(data, proxy, time_, axis_, value):
+            if axis_ != 0:      # vertical only
+                return
+            s = app._slider_at(app.ptr_x, app.ptr_y)
+            if not s:
+                return
+            step = 10 if app.shift else 1
+            delta = step if value > 0 else -step
+            # wl_pointer axis: positive = scroll down = decrease
+            app._set_value(s["key"], app.values[s["key"]] - delta)
+            app.active = s["key"]
+            self._redraw_soft()
+
+        def leave(data, proxy, serial, surface):
+            if app.hover is not None:
+                app.hover = None
+                self._redraw_soft()
+
+        ev = [("enter", E, enter), ("leave", L, leave),
+              ("motion", M, motion), ("button", B, button),
+              ("axis", A, axis)]
+        lst = (ctypes.c_void_p * 9)()  # wl_pointer has 9 events
+        for i, (_n, ty, fn) in enumerate(ev):
+            cb = ty(fn)
+            setattr(self, "_ptr_cb%d" % i, cb)
+            lst[i] = ctypes.cast(cb, ctypes.c_void_p).value
+        # Slots 5-8 (axis_discrete, frame, axis_value120, axis_stop):
+        # libwayland aborts on NULL listener slots, so use no-ops
+        # with the exact signatures.
+        V = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
+        F = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint)
+        VS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint, ctypes.c_int)
+        for j, (ty, nargs) in enumerate([(V, 5), (F, 3), (VS, 4), (V, 5)]):
+            cb = ty(lambda *a: None)
+            setattr(self, "_ptr_cb%d" % (5 + j), cb)
+            lst[5 + j] = ctypes.cast(cb, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(self.pointer, lst, None)
+
+    def _kbd_listeners(self):
+        K = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                             ctypes.c_uint)
+        self._kbd_cb = K(self._on_key_event)
+        E = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint)
+        self._kbd_enter = E(lambda *a: _dbg('kbd enter'))
+        L = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint)
+        self._kbd_leave = L(lambda *a: None)
+        KM = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint, ctypes.c_int, ctypes.c_uint)
+        self._kbd_keymap = KM(lambda *a: None)
+        # wl_keyboard has 6 events; libwayland aborts on NULL slots
+        # (modifiers / repeat_info arrive when keyboard focus is
+        # granted), so fill them with correctly-typed no-ops.
+        Mods = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.c_uint, ctypes.c_uint,
+                                ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
+        Rep = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_int, ctypes.c_int)
+        self._kbd_mods = Mods(lambda *a: None)
+        self._kbd_rep = Rep(lambda *a: None)
+        lst = (ctypes.c_void_p * 6)()
+        for i, cb in enumerate((self._kbd_keymap, self._kbd_enter,
+                                self._kbd_leave, self._kbd_cb,
+                                self._kbd_mods, self._kbd_rep)):
+            lst[i] = ctypes.cast(cb, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(self.keyboard, lst, None)
+
+    def _on_key_event(self, data, proxy, serial, time_, keycode, state):
+        _dbg('key serial=%s time=%s keycode=%s state=%s' % (serial, time_, keycode, state))
+        app = self.app
+        code = keycode          # wl_keyboard carries raw evdev codes
+        if code in (42, 54):
+            app.shift = (state == 1)
+            return
+        if state != 1:            # only presses
+            return
+        if code == 1:             # Escape
+            app.closed = True
+            return
+        if code == 15:            # Tab
+            order = ["bright", "out", "mic"]
+            app.active = order[(order.index(app.active) + 1) % 3]
+            self._redraw_soft()
+            return
+        s = next(s for s in app.sliders if s["key"] == app.active)
+        step = 10 if app.shift else 1
+        delta = None
+        if code in (106, 111):    # Right, Up
+            delta = step
+        elif code in (105, 108):  # Left, Down
+            delta = -step
+        elif code == 104:         # Page_Up
+            delta = 10
+        elif code == 109:         # Page_Down
+            delta = -10
+        elif code == 102:         # Home
+            app._set_value(app.active, s["lo"]); self._redraw_soft(); return
+        elif code == 107:         # End
+            app._set_value(app.active, s["hi"]); self._redraw_soft(); return
+        if delta is not None:
+            app._set_value(app.active, app.values[app.active] + delta)
+            self._redraw_soft()
+
+    # -- drawing / buffers --
+    def _on_configure(self, serial, w, h):
+        _marshal(self.panel_ls, 6, ctypes.c_uint(serial))
+        if w:
+            self.app.surf_w = w
+        if h:
+            pass                  # height is ours (set_size); keep surf_h
+        self._redraw()
+
+    def _get_buffer(self, w, h):
+        for b in self.app.buffers:
+            if b.free:
+                return b
+        size = w * h * 4
+        fd = os.memfd_create("quick-menu", 0)
+        os.ftruncate(fd, size)
+        mm = _mmap.mmap(fd, size)
+        # wl_shm.create_pool sig "nii" / create_buffer sig "niiiiu":
+        # array-constructor args in signature order (new_id slot first,
+        # overwritten by libwayland with the allocated proxy).
+        pool_iface = _iface_ptr("wl_shm_pool_interface")
+        buf_iface = _iface_ptr("wl_buffer_interface")
+        pool = _marshal_array_ctor(self.shm, 0, pool_iface,
+                                   [0, fd, size])
+        buf = _marshal_array_ctor(pool, 0, buf_iface,
+                                  [0, 0, w, h, w * 4, 0])  # ARGB8888
+
+        class B:
+            pass
+        b = B()
+        b.pool, b.buf, b.mm, b.fd, b.free = pool, buf, mm, fd, False
+
+        def release(data, proxy):
+            b.free = True
+        Rel = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        b._rel = Rel(release)
+        lst = (ctypes.c_void_p * 1)()
+        lst[0] = ctypes.cast(b._rel, ctypes.c_void_p).value
+        _wl.wl_proxy_add_listener(buf, lst, None)
+        self._keep.append(lst)
+        self.app.buffers.append(b)
+        return b
+
+    def _redraw(self):
+        app = self.app
+        w, h = app.W, app.surf_h
+        data = app.draw(w, h)
+        b = self._get_buffer(w, h)
+        b.mm[:] = data
+        b.free = False
+        _marshal(app_panel_surf(self), 1, ctypes.c_void_p(b.buf),
+                 ctypes.c_int(0), ctypes.c_int(0))          # attach
+        _marshal(app_panel_surf(self), 2, ctypes.c_int(0), ctypes.c_int(0),
+                 ctypes.c_int(w), ctypes.c_int(h))          # damage
+        _dbg("redraw", w, h, "bufs", len(app.buffers))
+        _marshal(app_panel_surf(self), 6)                    # commit
+        _wl.wl_display_flush(self.display)
+
+    def _redraw_soft(self):
+        self._redraw()
+
+    # -- main loop --
+    def run(self):
+        app = self.app
+        # No buffer before the first layer_surface.configure (protocol):
+        # _on_configure draws. The initial empty commit in
+        # _make_surfaces asks the compositor for that configure.
+        last_refresh = time.monotonic()
+        last_labels = time.monotonic()
+        while not app.closed and not _TERM_REQUESTED:
+            if app.close_at is not None and \
+                    time.monotonic() >= app.close_at:
+                break
+            now = time.monotonic()
+            for key in list(app.pending):
+                pct, deadline = app.pending[key]
+                if now >= deadline:
+                    app._apply(key, pct)
+                    del app.pending[key]
+            if now - last_refresh >= 0.7:
+                last_refresh = now
+                if not app.dragging and not app.pending:
+                    old = dict(app.values)
+                    app._refresh_state()
+                    if app.values != old or app.muted != getattr(
+                            self, "_lm", app.muted):
+                        self._lm = app.muted
+                        self._redraw_soft()
+            if now - last_labels >= 5.0:
+                last_labels = now
+                app._refresh_labels()
+                self._redraw_soft()
+            rc = _wl.wl_display_prepare_read(self.display)
+            if rc != 0:
+                _wl.wl_display_dispatch_pending(self.display)
+                continue
+            try:
+                r, _w, _x = select.select([self.fd], [], [], 0.03)
+                if r:
+                    _wl.wl_display_read_events(self.display)
+                else:
+                    _wl.wl_display_cancel_read(self.display)
+            except Exception:
+                break
+            _wl.wl_display_dispatch_pending(self.display)
+            _wl.wl_display_flush(self.display)
+            if app.close_at is not None and time.monotonic() < app.close_at:
+                pass
+
+    def close(self):
+        try:
+            _marshal(self.panel_ls, 7)
+            _marshal(self.catch_ls, 7)
+            _wl.wl_display_flush(self.display)
+            _wl.wl_display_roundtrip(self.display)
         except Exception:
             pass
-        try:
-            self.win.destroy()
-        except Exception:
-            pass
-        Gtk.main_quit()
+
+
+def app_panel_surf(q):
+    return q.panel_surf
+
+
+_wl.wl_display_cancel_read.restype = ctypes.c_int
+_wl.wl_display_cancel_read.argtypes = [ctypes.c_void_p]
+
+# ---------------- button actions ----------------
+
+def toggle_mute():
+    run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+
+
+def cycle_kbd():
+    raw, mx, _name = get_kbd()
+    nxt = (raw + 1) % (mx + 1)
+    run(["brightnessctl", "-d", "tpacpi::kbd_backlight",
+         "set", str(nxt), "-q"])
+
+
+def toggle_wifi():
+    run(["nmcli", "radio", "wifi", "toggle"], timeout=15)
+
+
+def toggle_bt():
+    run(["rfkill", "toggle", "bluetooth"])
+
+
+def cycle_battery():
+    _pct, start, stop = get_battery()
+    cur_key, _label = charge_preset(start, stop)
+    keys = [p[0] for p in CHARGE_PRESETS]
+    if cur_key in keys:
+        nxt = CHARGE_PRESETS[(keys.index(cur_key) + 1) % len(keys)]
+    else:
+        nxt = CHARGE_PRESETS[0]
+    key, label, s, e = nxt
+    r = run(["sudo", "-n", CHARGE_HELPER, key], timeout=15)
+    if r is not None and r.returncode == 0:
+        notify("Charging limit",
+               "{}: charge {}%-{}% (applies now and after reboot)".format(
+                   label, s, e))
+    else:
+        installer = os.path.join(
+            HOME, "Projects/labwc/install-battery-limit-helper.sh")
+        notify("Battery charging limit",
+               "Could not apply preset (root helper not installed?). "
+               "One-time setup: sudo sh {}".format(installer), "critical")
+
+
+def wifi_networks():
+    r = run(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list"])
+    if r is None or not r.stdout.strip():
+        notify("Wi-Fi", "No networks found (is Wi-Fi on?)")
+        return
+    seen = {}
+    for line in r.stdout.splitlines():
+        if ":" not in line:
+            continue
+        ssid, sig = line.rsplit(":", 1)
+        if ssid and ssid not in seen:
+            seen[ssid] = sig
+    labels = ["{} ({}%)".format(s, g) for s, g in seen.items()]
+    chosen = fuzzel_menu("Wi-Fi: ", labels, lines=12)
+    if not chosen:
+        return
+    ssid = chosen.rsplit(" (", 1)[0]
+    term = os.environ.get("TERMINAL") or shutil.which("ghostty") or \
+        shutil.which("kitty") or shutil.which("alacritty")
+    if not term:
+        notify("Wi-Fi", "No terminal found to connect to '{}'".format(ssid))
+        return
+    env = dict(os.environ, QS_SSID=ssid)
+    spawn([term, "-e", "sh", "-c",
+           'nmcli device wifi connect "$QS_SSID"; sleep 3'], env=env)
+
+
+def open_audio():
+    if shutil.which("pavucontrol"):
+        spawn(["pavucontrol"])
+    else:
+        notify("Audio settings", "pavucontrol is not installed")
+
+
+def open_phone():
+    desktop = "org.gnome.Shell.Extensions.GSConnect.Preferences"
+    found = False
+    for d in (os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share"),
+              "/usr/share"):
+        if os.path.exists(os.path.join(
+                d, "applications",
+                "org.gnome.Shell.Extensions.GSConnect.desktop")):
+            found = True
+            break
+    if found and shutil.which("gtk-launch"):
+        spawn(["gtk-launch", desktop])
+    else:
+        notify("Phone (GSConnect)", "GSConnect is not installed")
+
+
+def open_tailscale():
+    script = shutil.which("tailscale-menu") or os.path.join(
+        HOME, ".local/bin/tailscale-menu")
+    if os.path.exists(script):
+        spawn([script])
+    else:
+        notify("Tailscale", "tailscale-menu not found")
+
+
+POWER = {
+    "suspend": ["loginctl", "suspend"],
+    "logout": ["labwc", "-e"],
+    "reboot": ["loginctl", "reboot"],
+    "shutdown": ["loginctl", "poweroff"],
+}
 
 
 def main():
+    if "--wifi-nets" in sys.argv[1:]:
+        wifi_networks()
+        return
     if os.environ.get("QUICK_MENU_DRY"):
         dry_menu()
         return
     lock_fd = acquire_or_toggle()  # noqa: F841 (held for process life)
-    app = QuickMenu()  # noqa: F841
+
+    def _term(_signum, _frame):
+        # Do NOT raise here: if the signal lands inside a ctypes
+        # callback, ctypes swallows the exception and the panel
+        # would ignore SIGTERM forever. Set a flag instead; the
+        # run loop polls it every iteration (<=30 ms).
+        _TERM_REQUESTED.append(True)
+    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)
     try:
-        Gtk.main()
+        _run_panel()
     finally:
         try:
             if int(open(PID_PATH).read().strip()) == os.getpid():
