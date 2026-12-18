@@ -25,7 +25,7 @@ command -v mako >/dev/null 2>&1 && mako &
 # swayidle 1.9: lock-before-suspend is "before-sleep" (after the timeouts),
 # and "lock" responds to logind/elogind lock-session requests.
 command -v swayidle >/dev/null 2>&1 && swayidle -w \
-  timeout 150 'brightnessctl -s set 30%' resume 'brightnessctl -r' \
+  timeout 150 'brightnessctl -s set 1%' resume 'brightnessctl -r' \
   timeout 295 'wlopm --off eDP-1' resume 'wlopm --on eDP-1' \
   timeout 300 'swaylock -f' \
   timeout 900 'loginctl suspend' \

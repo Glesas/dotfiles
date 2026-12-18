@@ -667,8 +667,10 @@ zcfan runit services also present from before.
 
 **Idle/lock/suspend** is `swayidle` from autostart (swayidle 1.9 syntax:
 `before-sleep`/`lock` events go *after* the timeouts — the old `before`
-keyword exits 255 instantly): dim to 30% at 150s (brightnessctl save/
-restore), **screen off at 295s** (`wlopm --off eDP-1`, resume `--on` —
+keyword exits 255 instantly): dim to 1% at 150s (brightnessctl save/
+restore; 1% rather than the old 30% because an absolute 30% target
+*brightened* the screen whenever the user's own level was below 30%),
+**screen off at 295s** (`wlopm --off eDP-1`, resume `--on` —
 true DPMS; switched from `wlr-randr --off`/`--on` 2026-12-17 because
 output reconfiguration breaks Firefox/Zen Wayland popups, §14.21),
 lock at 300s (`swaylock -f`, PAM via `/etc/pam.d/swaylock` — locking
