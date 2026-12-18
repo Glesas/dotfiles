@@ -391,11 +391,12 @@ _LS_IFACE, _LS_KEEP = _mk_interface(
      ("destroy", "", [])],
     [])
 
-# wp_cursor_shape_device_v1: set_shape(serial, shape); destroy.
-# wp_cursor_shape_manager_v1: get_device(id, pointer); destroy.
+# wp_cursor_shape_device_v1 requests: destroy(0), set_shape(1).
+# (Order matters: sending set_shape as opcode 0 destroys the device.)
+# wp_cursor_shape_manager_v1: destroy(0), get_pointer(1), ...
 _CSDEV_IFACE, _CSDEV_KEEP = _mk_interface(
     "wp_cursor_shape_device_v1", 1,
-    [("set_shape", "uu", [0, 0]), ("destroy", "", [])], [])
+    [("destroy", "", []), ("set_shape", "uu", [0, 0])], [])
 # Manager requests: destroy(0), get_pointer(1), get_tablet_tool_v2(2).
 _CSMGR_IFACE, _CSMGR_KEEP = _mk_interface(
     "wp_cursor_shape_manager_v1", 1,
@@ -1065,7 +1066,6 @@ class WaylandPanel:
                 self.cursor_device = _marshal_array_ctor(
                     self.cursor_shape_mgr, 1, _CSDEV_IFACE,
                     [0, self.pointer])
-                _dbg('cursor device', self.cursor_device)
             except Exception:
                 self.cursor_device = None
 
@@ -1076,9 +1076,8 @@ class WaylandPanel:
         to the wl_pointer.set_cursor surface path."""
         self._cur_shape = shape
         dev = getattr(self, "cursor_device", None)
-        _dbg('set_shape', shape, 'dev', dev, 'serial', self._ptr_serial)
         if dev and self._ptr_serial:
-            _marshal(dev, 0, ctypes.c_uint(self._ptr_serial),
+            _marshal(dev, 1, ctypes.c_uint(self._ptr_serial),
                      ctypes.c_uint(shape))
             return True
         return False
@@ -1135,9 +1134,8 @@ class WaylandPanel:
                 app.hover = new_hover
                 if s:
                     app.active = s["key"]
-                # (hover shape change omitted: set_shape needs a fresh
-                # enter serial; reusing the enter serial is rejected
-                # by wlroots on the second call)
+                self._set_shape(SHAPE_POINTER if new_hover
+                                else SHAPE_DEFAULT)
                 self._redraw_soft()
 
         def button(data, proxy, serial, time_, btn, state):
