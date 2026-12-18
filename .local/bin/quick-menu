@@ -299,7 +299,7 @@ _wl_cursor.wl_cursor_image_get_buffer.argtypes = [ctypes.c_void_p]
 # wl_cursor_get_image / wl_cursor_image_get_hotspot_{x,y} are header
 # inlines over these structs (wayland-cursor.h):
 #   wl_cursor { uint image_count; wl_cursor_image **images; const char *name }
-#   wl_cursor_image { u32 w,h,stride,delay; wl_buffer *buffer; i32 hot_x,hot_y }
+#   wl_cursor_image { u32 w,h,stride,delay; i32 hot_x,hot_y; wl_buffer *buffer }
 
 
 def _cursor_image(cursor, index=0):
@@ -310,7 +310,10 @@ def _cursor_image(cursor, index=0):
 
 
 def _cursor_hotspot(image):
-    base = image + 4 * 4 + ctypes.sizeof(ctypes.c_void_p)
+    # wl_cursor_image layout (libwayland-cursor):
+    #   u32 width, height, stride, delay; i32 hotspot_x, hotspot_y;
+    #   wl_buffer *buffer   -- hotspot is at offset 16, buffer at 24.
+    base = image + 16
     return (ctypes.cast(base, ctypes.POINTER(ctypes.c_int)).contents.value,
             ctypes.cast(base + 4, ctypes.POINTER(ctypes.c_int)).contents.value)
 
@@ -882,15 +885,21 @@ class WaylandPanel:
                 self.cursor_img = img
                 self.cursor_buf = _wl_cursor.wl_cursor_image_get_buffer(img)
                 self.cursor_hot = _cursor_hotspot(img)
+                self.cursor_size = (
+                    ctypes.cast(img, ctypes.POINTER(ctypes.c_uint32))
+                    .contents.value,
+                    ctypes.cast(img + 4, ctypes.POINTER(ctypes.c_uint32))
+                    .contents.value)
                 # set_cursor takes a wl_surface, not the buffer:
-                # create a dedicated cursor surface holding the image.
+                # create a dedicated cursor surface for the image.
+                # NOTE: do not attach/commit it here -- a standalone
+                # wl_surface commit gets discarded by the compositor
+                # (no role), leaving the surface buffer-less when
+                # set_cursor is called later. _set_cursor() attaches
+                # + commits at pointer-enter time instead.
                 self.cursor_surf = _marshal_array_ctor(
                     self.compositor, 0,
                     _iface_ptr("wl_surface_interface"), [0])
-                _marshal(self.cursor_surf, 1,
-                         ctypes.c_void_p(self.cursor_buf),
-                         ctypes.c_int(0), ctypes.c_int(0))   # attach
-                _marshal(self.cursor_surf, 6)                # commit
         except Exception:
             self.cursor_buf = None
 
@@ -1026,7 +1035,13 @@ class WaylandPanel:
     # -- listeners --
     def _set_cursor(self, serial):
         surf = getattr(self, "cursor_surf", None)
-        if surf:
+        if surf and self.cursor_buf:
+            w, h = getattr(self, "cursor_size", (24, 24))
+            _marshal(surf, 1, ctypes.c_void_p(self.cursor_buf),
+                     ctypes.c_int(0), ctypes.c_int(0))       # attach
+            _marshal(surf, 2, ctypes.c_int(0), ctypes.c_int(0),
+                     ctypes.c_int(w), ctypes.c_int(h))       # damage
+            _marshal(surf, 6)                                # commit
             _marshal(self.pointer, 0, ctypes.c_uint(serial),
                      ctypes.c_void_p(surf),
                      ctypes.c_int(self.cursor_hot[0]),
