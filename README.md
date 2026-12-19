@@ -33,7 +33,11 @@ docs/labwc/             handoff docs + battery-helper installer
                         (live path: ~/Projects/labwc -> here)
 wallpaper/fp21.png      "Funky Panda" source image for pywal (snapshot;
                         the live original is ~/Pictures/fp21.png)
-install.sh              deploy symlinks on a fresh machine
+install.sh              deploy symlinks on a fresh machine (creates all
+                        XDG dirs + seed files, backs up clobbered files)
+uninstall.sh            remove the deployment (--dry-run/--purge-data/
+                        --restore-backups/--remove-repo/--system flags;
+                        only ever deletes symlinks into this repo)
 ```
 
 ## Deploy on a fresh machine
@@ -52,7 +56,21 @@ usermod -aG input,video,audio "$USER"   # gestures/uinput; then re-login
 ```
 
 Then pick the **labwc** session at the GDM greeter. `install.sh` backs up
-any pre-existing real files to `<path>.bak-<timestamp>` before linking.
+any pre-existing real files to `<path>.bak-<timestamp>` before linking,
+creates every directory the setup needs (`~/.config/...`, `~/.local/bin`,
+`~/.local/share/...`, `~/.cache/...`, `~/.local/state/labwc`,
+`~/Pictures/Screenshots`, `~/Projects`, `$XDG_RUNTIME_DIR/pip`) and seeds
+the empty state files scripts read (`session.jsonl`, logs, `last-region`,
+`pins.json` as `[]`) — touch-if-missing only, never truncating existing
+data. Safe to re-run.
+
+To undo it all: `./uninstall.sh` (see `./uninstall.sh --help`). By default
+it stops the session daemons and removes only symlinks pointing into this
+repo (real files, foreign symlinks, clipboard history/pins and your
+screenshots are kept and reported); `--purge-data` also deletes labwc
+state/history, `--restore-backups` puts back pre-install `.bak-*` files,
+`--remove-repo` deletes the checkout itself, `--system` removes the
+root-owned battery-limit helper (otherwise it prints the `sudo rm` line).
 
 **Arch Linux:** see
 [`docs/labwc/arch-clean-install.md`](docs/labwc/arch-clean-install.md) —
@@ -67,6 +85,21 @@ bare names resolved via `$HOME/.local/bin` on `PATH` (labwc expands
 (mako config, waybar colors, fuzzel ini, labwc theme) have committed
 fallback versions that `install.sh` swaps for `~/.cache/wal/...` only
 after a successful `wal` run — the session works with no pywal at all.
+### Themes: is everything pywal?
+
+Partly. `wal -i <image> -n -t` automatically re-skins the labwc theme,
+fuzzel and mako (templates in `.config/wal/templates/`, rendered to
+`~/.cache/wal/` and symlinked by `install.sh`), and renders a Waybar
+palette file — but Waybar's `style.css`/`style-fox.css` deliberately
+carry the palette *inlined* (a failed `@import` makes GTK drop the whole
+stylesheet), and swaylock, quick-menu, screenshot-tool and
+clipboard-widget have hard-coded accent hex. So changing the wallpaper
+re-themes labwc/fuzzel/mako in one command; a full re-skin also needs a
+manual palette sync in those files (values in `~/.cache/wal/colors-waybar.css`).
+Adding a new pywal-driven component is easy (template + symlink, see
+maintenance §11, which has the full coverage table). Without pywal at
+all, the committed fallback configs keep the Funky Panda look.
+
 The fingerprint daemon is *not* in this repo: recreate that project
 separately (the one script that optionally calls it,
 `tailscale-menu`, now looks for it under `$FP_TAILSCALE_TOGGLE` /

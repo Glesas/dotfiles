@@ -6,6 +6,44 @@ set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 echo "dotfiles repo: $REPO  ->  $HOME"
 
+# XDG bases (:- also covers variables set-but-empty, a common fresh-account
+# state). Everything below honours these so a custom XDG layout works too.
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+
+# Create every directory the session/scripts expect, up front, so a fresh
+# account works without waiting for each script's own lazy mkdir (and so
+# failures are obvious here instead of buried in a daemon log).
+mkdir -p \
+  "$HOME/.local/bin" \
+  "$XDG_CONFIG_HOME/labwc" \
+  "$XDG_CONFIG_HOME/waybar" \
+  "$XDG_CONFIG_HOME/mako" \
+  "$XDG_CONFIG_HOME/fuzzel" \
+  "$XDG_CONFIG_HOME/wal/templates" \
+  "$XDG_CONFIG_HOME/gtk-3.0" \
+  "$XDG_CONFIG_HOME/xdg-desktop-portal" \
+  "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr" \
+  "$XDG_CONFIG_HOME/swaylock" \
+  "$XDG_DATA_HOME/themes/FunkyPanda/labwc" \
+  "$XDG_DATA_HOME/xdg-desktop-portal/portals" \
+  "$XDG_DATA_HOME/clipboard-widget/images" \
+  "$XDG_CACHE_HOME/clipboard-widget/images" \
+  "$XDG_CACHE_HOME/pip-window" \
+  "$XDG_CACHE_HOME/screenshot" \
+  "$XDG_CACHE_HOME/wal" \
+  "$XDG_CACHE_HOME/fuzzel" \
+  "$XDG_CACHE_HOME/brightnessctl" \
+  "$XDG_STATE_HOME/labwc" \
+  "$HOME/Pictures/Screenshots" \
+  "$HOME/Projects"
+# Runtime dir only exists inside a session; create the pip subdir if so.
+[ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && \
+  mkdir -p "$XDG_RUNTIME_DIR/pip" || true
+echo "created directories under ~/.config, ~/.local/{bin,share,state}, ~/.cache, ~/Pictures/Screenshots, ~/Projects"
+
 link_one() {
   src="$REPO/$1"
   dst="$HOME/$1"
@@ -76,21 +114,37 @@ for p in \
 done
 
 # Docs directory (~/Projects/labwc -> repo docs/labwc)
-mkdir -p "$HOME/Projects"
-if [ ! -e "$HOME/Projects/labwc" ]; then
+if [ -L "$HOME/Projects/labwc" ]; then
+  if [ "$(readlink "$HOME/Projects/labwc")" != "$REPO/docs/labwc" ]; then
+    ln -sfn "$REPO/docs/labwc" "$HOME/Projects/labwc"
+    echo "relinked: $HOME/Projects/labwc"
+  fi
+elif [ ! -e "$HOME/Projects/labwc" ]; then
   ln -s "$REPO/docs/labwc" "$HOME/Projects/labwc"
   echo "linked: $HOME/Projects/labwc"
+else
+  echo "NOTE: $HOME/Projects/labwc exists and is not a symlink — left alone."
 fi
 
-# XDG state dirs the scripts expect (created here so a fresh account
-# works without manual mkdir; clipboard-widget/clipboard-add also
-# create them lazily, but starting from a known state aids diagnosis).
-mkdir -p \
-  "${XDG_CACHE_HOME:-$HOME/.cache}/clipboard-widget/images" \
-  "${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-widget/images" \
-  "${XDG_CACHE_HOME:-$HOME/.cache}/pip-window" \
-  "$HOME/Pictures/Screenshots"
-echo "created XDG dirs: ~/.cache/clipboard-widget, ~/.local/share/clipboard-widget, ~/Pictures/Screenshots"
+# Seed empty state files the scripts read (touch-if-missing only: never
+# truncate existing history/pins/logs). Most scripts also cope with a
+# missing file, but starting from a known seeded state makes a fresh
+# account behave identically everywhere and simplifies diagnosis.
+#   session.jsonl / last-region / logs : empty file == "no entries yet"
+#   pins.json                          : seeded "[]" (valid JSON, no pins)
+# Deliberately NOT seeded: clipboard "private"/"suppress" flags — their
+# mere existence changes recorder behaviour, so they must stay absent.
+seed_empty() {
+  [ -e "$1" ] || { : > "$1"; echo "seeded empty: $1"; }
+}
+seed_empty "$XDG_CACHE_HOME/clipboard-widget/session.jsonl"
+seed_empty "$XDG_CACHE_HOME/clipboard-widget/add-error.log"
+seed_empty "$XDG_CACHE_HOME/pip-window/pip-toggle.log"
+seed_empty "$XDG_CACHE_HOME/screenshot/last-region"
+if [ ! -e "$XDG_DATA_HOME/clipboard-widget/pins.json" ]; then
+  printf '[]\n' > "$XDG_DATA_HOME/clipboard-widget/pins.json"
+  echo "seeded: $XDG_DATA_HOME/clipboard-widget/pins.json ([])"
+fi
 
 # Dependency check (report-only: distro package names differ — see
 # docs/labwc/arch-clean-install.md for Arch/Void lists). Missing tools
@@ -142,13 +196,13 @@ if command -v wal >/dev/null 2>&1; then
     done
   fi
   if [ -n "$wal_cache" ]; then
-    mkdir -p "$HOME/.config/mako" "$HOME/.config/fuzzel" "$HOME/.config/waybar" \
-             "$HOME/.local/share/themes/FunkyPanda/labwc"
-    ln -sfn "$wal_cache/mako.conf" "$HOME/.config/mako/config"
-    ln -sfn "$wal_cache/fuzzel.ini" "$HOME/.config/fuzzel/fuzzel.ini"
+    mkdir -p "$XDG_CONFIG_HOME/mako" "$XDG_CONFIG_HOME/fuzzel" "$XDG_CONFIG_HOME/waybar" \
+             "$XDG_DATA_HOME/themes/FunkyPanda/labwc"
+    ln -sfn "$wal_cache/mako.conf" "$XDG_CONFIG_HOME/mako/config"
+    ln -sfn "$wal_cache/fuzzel.ini" "$XDG_CONFIG_HOME/fuzzel/fuzzel.ini"
     ln -sfn "$wal_cache/labwc-themerc" \
-            "$HOME/.local/share/themes/FunkyPanda/labwc/themerc"
-    ln -sfn "$wal_cache/colors-waybar.css" "$HOME/.config/waybar/colors-waybar.css"
+            "$XDG_DATA_HOME/themes/FunkyPanda/labwc/themerc"
+    ln -sfn "$wal_cache/colors-waybar.css" "$XDG_CONFIG_HOME/waybar/colors-waybar.css"
     echo "pywal links recreated under $wal_cache"
   else
     echo "NOTE: wal failed or produced no mako.conf — keeping fallback configs."

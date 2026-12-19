@@ -149,6 +149,17 @@ No new system (runit) services were enabled. labwc runs as a GDM session
 
 ## 5. Removal runbook (full labwc purge)
 
+Prefer the scripted version: `./uninstall.sh --yes [--purge-data]
+[--restore-backups] [--remove-repo] [--system]` removes the session
+daemons, every symlink into the repo (and the pywal-repointed live
+configs), empty seed files and install-created dirs, and reports kept
+real files / non-empty clipboard stores instead of deleting them.
+`--purge-data` additionally deletes clipboard history+pins, pip/
+screenshot caches and `~/.cache/wal` (never `~/Pictures/Screenshots`).
+The manual runbook below remains for the package/system-level steps
+the script only prints (distro package removal, battery helper
+unless `--system`).
+
 ```sh
 # 0. Log out of labwc, back into GNOME first (GDM session chooser).
 #    The commands below also work from a tty.
