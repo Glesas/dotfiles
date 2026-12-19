@@ -1,10 +1,14 @@
-/* Optional wal palette (exact current output for fp21.png).
- * style.css deliberately does NOT @import this (a missing import makes
- * GTK drop the whole stylesheet); style.css inlines the same values. */
-@define-color foreground #dedede;
-@define-color background #101010;
-@define-color cursor #dedede;
-
+/* No-pywal fallback palette (exact wal output for fp21.png).
+ * install.sh symlinks ~/.config/waybar/colors-waybar.css here
+ * until wal runs, then repoints it at ~/.cache/wal/. style.css
+ * @imports this file — it must always exist. Manual override:
+ * replace the live symlink with an edited copy. */
+/* pywal template -> ~/.cache/wal/colors-waybar.css, symlinked to
+ * ~/.config/waybar/colors-waybar.css by install.sh and @imported by
+ * style.css/style-fox.css. Manual override: replace that symlink with
+ * an edited copy (Waybar + python widgets follow it), or edit literals
+ * here and re-run wal. The committed fallback lives at
+ * .config/waybar/colors-waybar.css in the repo. */
 @define-color color0 #101010;
 @define-color color1 #A74F5A;
 @define-color color2 #CD7A86;
@@ -21,3 +25,9 @@
 @define-color color13 #B1B1B1;
 @define-color color14 #D998A2;
 @define-color color15 #dedede;
+@define-color background #101010;
+@define-color foreground #dedede;
+/* Manual accent (deep red carried over from the old GNOME OpenBar
+ * accent) — a literal on purpose: edit here to change the bar's bottom
+ * border etc. independently of the wallpaper-derived palette. */
+@define-color accent #7d2528;

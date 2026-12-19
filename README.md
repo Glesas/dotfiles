@@ -15,13 +15,14 @@ are **symlinks into this repo**, so editing a live config edits the repo.
 ```
 .config/labwc/          rc.xml, menu.xml, environment, autostart
 .config/waybar/         config.json/.jsonc (+ overlay variant), style.css, style-fox.css
-.config/wal/templates/  pywal templates (labwc theme, fuzzel, mako)
+.config/wal/templates/  pywal templates (labwc theme, fuzzel, mako,
+                        waybar colours, swaylock)
 .config/mako/config     fallback config (install.sh repoints the HOME
                         link at ~/.cache/wal/mako.conf after `wal`)
 .config/fuzzel/fuzzel.ini / .local/share/themes/FunkyPanda/labwc/themerc
                         likewise: committed fallbacks, wal-generated after
-.config/waybar/colors-waybar.css  optional wal palette (style.css inlines the
-                        same values; a failed @import would drop all CSS)
+.config/waybar/colors-waybar.css  wal palette @imported by style.css
+                        (fallback until wal repoints the symlink)
 .config/background      wallpaper image used by swaybg
 .config/libinput-gestures.conf
 .config/xdg-desktop-portal/labwc-portals.conf
@@ -85,20 +86,20 @@ bare names resolved via `$HOME/.local/bin` on `PATH` (labwc expands
 (mako config, waybar colors, fuzzel ini, labwc theme) have committed
 fallback versions that `install.sh` swaps for `~/.cache/wal/...` only
 after a successful `wal` run — the session works with no pywal at all.
-### Themes: is everything pywal?
+### Themes: pywal rules everything
 
-Partly. `wal -i <image> -n -t` automatically re-skins the labwc theme,
-fuzzel and mako (templates in `.config/wal/templates/`, rendered to
-`~/.cache/wal/` and symlinked by `install.sh`), and renders a Waybar
-palette file — but Waybar's `style.css`/`style-fox.css` deliberately
-carry the palette *inlined* (a failed `@import` makes GTK drop the whole
-stylesheet), and swaylock, quick-menu, screenshot-tool and
-clipboard-widget have hard-coded accent hex. So changing the wallpaper
-re-themes labwc/fuzzel/mako in one command; a full re-skin also needs a
-manual palette sync in those files (values in `~/.cache/wal/colors-waybar.css`).
-Adding a new pywal-driven component is easy (template + symlink, see
-maintenance §11, which has the full coverage table). Without pywal at
-all, the committed fallback configs keep the Funky Panda look.
+Yes. One `wal -i <image> -n -t` re-skins the whole setup: labwc theme,
+fuzzel, mako and swaylock are symlinked straight at the rendered files
+in `~/.cache/wal/` (templates in `.config/wal/templates/`); both Waybar
+styles `@import` `colors-waybar.css` (safe: `install.sh` always links
+the committed fallback first); and quick-menu, screenshot-tool,
+clipboard-widget and pip-window read that same palette file at startup
+via `.local/bin/walpalette.py`. Hate a generated value? Pin your own:
+edit a literal in a wal template and re-run wal, replace the
+`~/.config/waybar/colors-waybar.css` symlink with an edited copy
+(Waybar + python widgets follow it), or set `WAL_PALETTE_FILE` for the
+python widgets. Without pywal at all, the committed fallbacks keep the
+Funky Panda look. Details: maintenance §11.
 
 The fingerprint daemon is *not* in this repo: recreate that project
 separately (the one script that optionally calls it,

@@ -42,6 +42,26 @@ PIN_IMGS = os.path.join(PIN_DIR, "images")
 LOCK_PATH = os.path.join(RUN, "clipboard-widget.lock")
 PID_PATH = os.path.join(RUN, "clipboard-widget.pid")
 
+try:
+    from walpalette import PALETTE, hexv, rgb_tuple, substitute as _wal_sub
+except Exception:  # walpalette.py not alongside (script copied elsewhere)
+    PALETTE = {"foreground": "#dedede", "background": "#101010",
+               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
+               "color8": "#9b9b9b", "color10": "#cd7a86"}
+    def hexv(name, fallback=None):
+        return PALETTE.get(name, fallback or "#000000")
+    def rgb_tuple(name):
+        h = hexv(name).lstrip("#")
+        return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+    def _wal_sub(css):
+        for nm in ("foreground", "background", "accent", "color0",
+                   "color1", "color8", "color10"):
+            h = hexv(nm).lstrip("#")
+            trip = ",".join(str(int(h[i:i+2], 16)) for i in (0, 2, 4))
+            css = css.replace("__wal_%s_rgb__" % nm, trip)
+            css = css.replace("__wal_%s__" % nm, "#" + h)
+        return css
+
 
 def acquire_or_toggle():
     """Single-instance via flock (non-inheritable fd: children like
@@ -169,27 +189,27 @@ class Widget:
         self.win.set_size_request(460, -1)
 
         css = Gtk.CssProvider()
-        css.load_from_data(b"""
-          window { background-color: rgba(16,16,16,0.97);
-                   border: 2px solid #A74F5A; border-radius: 12px; }
+        css.load_from_data(_wal_sub("""
+          window { background-color: rgba(__wal_background_rgb__,0.97);
+                   border: 2px solid __wal_color1__; border-radius: 12px; }
           scrolledwindow, scrolledwindow > viewport {
-                      background-color: rgba(16,16,16,0.97); }
-          button { background-color: transparent; color: #dedede;
+                      background-color: rgba(__wal_background_rgb__,0.97); }
+          button { background-color: transparent; color: __wal_foreground__;
                    border-radius: 6px; padding: 1px 5px; font-size: 11px; }
-          button:hover { background-color: #A74F5A; color: #ffffff; }
-          label.radio-on { color: #CD7A86; font-size: 11px; }
-          label.radio-off { color: #9b9b9b; font-size: 11px; }
-          label.title { color: #dedede; font-weight: bold; font-size: 14px; }
-          label.section { color: #CD7A86; font-weight: bold; font-size: 12px; }
-          label.item { color: #dedede; font-size: 12px; }
-          label.empty { color: #9b9b9b; font-size: 12px; font-style: italic; }
-          eventbox.row:hover { background-color: rgba(167,74,90,0.35); }
-          separator { background-color: #CD7A86; min-height: 2px;
+          button:hover { background-color: __wal_color1__; color: #ffffff; }
+          label.radio-on { color: __wal_color10__; font-size: 11px; }
+          label.radio-off { color: __wal_color8__; font-size: 11px; }
+          label.title { color: __wal_foreground__; font-weight: bold; font-size: 14px; }
+          label.section { color: __wal_color10__; font-weight: bold; font-size: 12px; }
+          label.item { color: __wal_foreground__; font-size: 12px; }
+          label.empty { color: __wal_color8__; font-size: 12px; font-style: italic; }
+          eventbox.row:hover { background-color: rgba(__wal_color1_rgb__,0.35); }
+          separator { background-color: __wal_color10__; min-height: 2px;
                       margin-top: 6px; margin-bottom: 6px; }
-          box.preview-frame { background-color: rgba(16,16,16,0.96);
-                              border: 2px solid #A74F5A; border-radius: 12px;
+          box.preview-frame { background-color: rgba(__wal_background_rgb__,0.96);
+                              border: 2px solid __wal_color1__; border-radius: 12px;
                               padding: 10px; }
-        """)
+        """).encode())
         self.win.get_style_context().add_provider(
             css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
@@ -399,16 +419,16 @@ class Widget:
         GtkLayerShell.set_keyboard_mode(win, kb)
 
         css = Gtk.CssProvider()
-        css.load_from_data(b"""
+        css.load_from_data(_wal_sub("""
           window { background-color: transparent; }
-          box.preview-frame { background-color: rgba(16,16,16,0.96);
-                              border: 2px solid #A74F5A; border-radius: 12px;
+          box.preview-frame { background-color: rgba(__wal_background_rgb__,0.96);
+                              border: 2px solid __wal_color1__; border-radius: 12px;
                               padding: 10px; }
-          button { background-color: #1c1c1c; color: #dedede;
+          button { background-color: #1c1c1c; color: __wal_foreground__;
                    border-radius: 8px; padding: 6px 12px; font-size: 13px; }
-          button:hover { background-color: #A74F5A; color: #ffffff; }
-          label.info { color: #CD7A86; font-size: 12px; }
-        """)
+          button:hover { background-color: __wal_color1__; color: #ffffff; }
+          label.info { color: __wal_color10__; font-size: 12px; }
+        """).encode())
         win.get_style_context().add_provider(
             css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 

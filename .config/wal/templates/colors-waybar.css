@@ -1,5 +1,9 @@
-/* pywal template -> ~/.cache/wal/colors-waybar.css (see
- * .config/waybar/colors-waybar.css for the no-pywal fallback). */
+/* pywal template -> ~/.cache/wal/colors-waybar.css, symlinked to
+ * ~/.config/waybar/colors-waybar.css by install.sh and @imported by
+ * style.css/style-fox.css. Manual override: replace that symlink with
+ * an edited copy (Waybar + python widgets follow it), or edit literals
+ * here and re-run wal. The committed fallback lives at
+ * .config/waybar/colors-waybar.css in the repo. */
 @define-color color0 {color0};
 @define-color color1 {color1};
 @define-color color2 {color2};
@@ -18,3 +22,7 @@
 @define-color color15 {color15};
 @define-color background {background};
 @define-color foreground {foreground};
+/* Manual accent (deep red carried over from the old GNOME OpenBar
+ * accent) — a literal on purpose: edit here to change the bar's bottom
+ * border etc. independently of the wallpaper-derived palette. */
+@define-color accent #7d2528;

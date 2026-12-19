@@ -731,34 +731,47 @@ fg `#dedede`, reds `#A74F5A` (color1/9) / `#CD7A86` (color2/10), pinks
 carried over from the old GNOME OpenBar accent.
 
 Flow: templates in `~/.config/wal/templates/{labwc-themerc,fuzzel.ini,
-mako.conf,colors-waybar.css}` (pywal placeholders `{colorN}`,
-`{colorN.strip}` for #-less hex — fuzzel needs bare hex) →
-`wal -i <img> -n -t` renders to `~/.cache/wal/` → live configs are
-*symlinks* into that cache (`~/.config/fuzzel/fuzzel.ini`,
-`~/.config/mako/config`,
+mako.conf,colors-waybar.css,swaylock.conf}` (pywal placeholders
+`{colorN}`, `{colorN.strip}` for #-less hex — fuzzel/swaylock need
+bare hex) → `wal -i <img> -n -t` renders to `~/.cache/wal/` → live
+configs are *symlinks* into that cache (`~/.config/fuzzel/fuzzel.ini`,
+`~/.config/mako/config`, `~/.config/swaylock/config`,
+`~/.config/waybar/colors-waybar.css`,
 `~/.local/share/themes/FunkyPanda/labwc/themerc`), labwc theme name
-`FunkyPanda` in rc.xml. (`install.sh` creates that symlink only after
-a successful wal run; otherwise the committed fallbacks are used.)
+`FunkyPanda` in rc.xml. (`install.sh` creates those symlinks only
+after a successful wal run; otherwise committed fallbacks — same
+values — are used. NOTE: every template must be linked into
+`~/.config/wal/templates/` or wal silently uses its *built-in*
+template of the same name; `install.sh` links all five.)
 
-**pywal coverage (audited, honest version — not everything is wal):**
+**pywal rules everything (since the full-wal change):** one wal run
+re-skins labwc theme, fuzzel, mako, swaylock, Waybar (both styles —
+`@import url("colors-waybar.css")`, safe because install.sh always
+links the fallback first; never delete that file) and the python
+widgets: quick-menu, screenshot-tool, clipboard-widget and pip-window
+read the same colours file at startup via `~/.local/bin/walpalette.py`
+(priority: `$WAL_PALETTE_FILE` → `~/.config/waybar/colors-waybar.css`
+→ `~/.cache/wal/colors-waybar.css` → `colors.css` → built-in FunkyPanda).
+Only truly structural neutrals stay literal: pure white text on accent
+fills, and a few dark greys (track/button backgrounds).
 
-| Follows `wal -i <new.img>` automatically | Does NOT (hard-coded hex, manual sync) |
-|---|---|
-| labwc theme (title/borders/menu/OSD) | Waybar `style.css`/`style-fox.css` palette block — inlined on purpose (a failed `@import` drops the whole stylesheet); colours-waybar.css is rendered but unused by default |
-| fuzzel | swaylock `~/.config/swaylock/config` |
-| mako | quick-menu (Cairo constants `#A74F5A`/`#CD7A86`/...), screenshot-tool + clipboard-widget CSS accents |
-
-To fully re-skin after changing wallpaper: run wal, then sync the
-right column by hand (copy the 16 `@define-color` values from
-`~/.cache/wal/colors-waybar.css` into the style.css/style-fox.css
-palette blocks; update swaylock keys `ring/key-hl/bs-hl/separator`
-and the `#CD7A86`-style literals in the scripts). To change the
-panda palette itself: edit the template files (literals allowed),
-then re-run wal (`-n` = don't change the actual wallpaper, `-t` =
-don't poke tty colors). Adding a *new* wal-driven file is easy:
-drop a template in `~/.config/wal/templates/`, symlink its rendered
-name from the live config path (mirror `install.sh`'s pywal block),
-done. GTK apps use `Graphite-Dark` + `Adwaitaru-red` icons
+**Manual overrides (you can hate a wal value and pin your own):**
+1. *One file wins everywhere python+Waybar*: replace the
+   `~/.config/waybar/colors-waybar.css` symlink with an edited copy —
+   Waybar and all walpalette widgets follow it immediately (restart
+   them). mako/fuzzel/labwc/swaylock still read the wal cache.
+2. *Pin a literal in a template* (e.g. `@define-color accent #7d2528;`
+   in `colors-waybar.css`, or the border colours in `labwc-themerc`)
+   and re-run wal — survives future wallpaper changes.
+3. `$WAL_PALETTE_FILE=/path/to.css` re-themes just the python widgets
+   for one launch/session.
+To re-skin everything to a new image: `wal -i <img> -n -t`, then
+restart waybar + relaunch widgets (mako/fuzzel/swaylock pick the
+cache files up on next launch; labwc theme on next login). Adding a *new*
+wal-driven file: drop a template in `~/.config/wal/templates/`,
+symlink its rendered name from the live config path (mirror
+`install.sh`'s pywal block), done. GTK apps use `Graphite-Dark` +
+`Adwaitaru-red` icons
 + `GoogleDot-White` cursor (26px) via labwc `environment` and
 `~/.config/gtk-3.0/settings.ini` — those are *not* pywal-driven.
 

@@ -1,4 +1,6 @@
-# swaylock — Funky Panda theme (matches pywal palette)
+# swaylock — no-pywal fallback (values = rendered wal template
+# ~/.config/wal/templates/swaylock.conf for fp21.png; install.sh
+# repoints this live path at ~/.cache/wal/swaylock.conf after wal).
 # See `swaylock --help`: config keys mirror the long options,
 # colors are rrggbb[aa] without '#'.
 color=101010ff

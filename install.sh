@@ -34,7 +34,6 @@ mkdir -p \
   "$XDG_CACHE_HOME/pip-window" \
   "$XDG_CACHE_HOME/screenshot" \
   "$XDG_CACHE_HOME/wal" \
-  "$XDG_CACHE_HOME/fuzzel" \
   "$XDG_CACHE_HOME/brightnessctl" \
   "$XDG_STATE_HOME/labwc" \
   "$HOME/Pictures/Screenshots" \
@@ -77,6 +76,7 @@ for p in \
   .config/wal/templates/fuzzel.ini \
   .config/wal/templates/mako.conf \
   .config/wal/templates/colors-waybar.css \
+  .config/wal/templates/swaylock.conf \
   .config/libinput-gestures.conf \
   .config/xdg-desktop-portal/labwc-portals.conf \
   .config/xdg-desktop-portal-wlr/config \
@@ -107,6 +107,7 @@ for p in \
   .local/bin/tailscale-menu \
   .local/bin/waybar-media \
   .local/bin/waybar-tailscale \
+  .local/bin/walpalette.py \
   .local/bin/xi \
   .local/share/themes/FunkyPanda/labwc/themerc \
 ; do
@@ -183,9 +184,12 @@ fi
 # pywal: regenerate theme outputs, then point the live configs straight
 # at the cache. Until/unless that succeeds, the repo copies linked
 # above are plain fallback files (mako config, fuzzel ini, labwc
-# theme) with no absolute paths, so the session works on any username
-# out of the box. (Waybar style.css needs no companion file: its
-# palette is inlined — a failed @import there drops the whole sheet.)
+# theme, swaylock config, waybar colours) with no absolute paths, so
+# the session works on any username out of the box. Waybar's style.css
+# @imports colors-waybar.css — safe because the fallback file above is
+# always linked first; never delete it without a replacement in place.
+# Python widgets (quick-menu, screenshot-tool, clipboard-widget,
+# pip-window) read that same colours file via .local/bin/walpalette.py.
 if command -v wal >/dev/null 2>&1; then
   # pywal currently ignores XDG_CACHE_HOME and always writes ~/.cache/wal;
   # accept either location in case a version honours the XDG variable.
@@ -197,12 +201,15 @@ if command -v wal >/dev/null 2>&1; then
   fi
   if [ -n "$wal_cache" ]; then
     mkdir -p "$XDG_CONFIG_HOME/mako" "$XDG_CONFIG_HOME/fuzzel" "$XDG_CONFIG_HOME/waybar" \
+             "$XDG_CONFIG_HOME/swaylock" \
              "$XDG_DATA_HOME/themes/FunkyPanda/labwc"
     ln -sfn "$wal_cache/mako.conf" "$XDG_CONFIG_HOME/mako/config"
     ln -sfn "$wal_cache/fuzzel.ini" "$XDG_CONFIG_HOME/fuzzel/fuzzel.ini"
     ln -sfn "$wal_cache/labwc-themerc" \
             "$XDG_DATA_HOME/themes/FunkyPanda/labwc/themerc"
     ln -sfn "$wal_cache/colors-waybar.css" "$XDG_CONFIG_HOME/waybar/colors-waybar.css"
+    [ -f "$wal_cache/swaylock.conf" ] && \
+      ln -sfn "$wal_cache/swaylock.conf" "$XDG_CONFIG_HOME/swaylock/config"
     echo "pywal links recreated under $wal_cache"
   else
     echo "NOTE: wal failed or produced no mako.conf — keeping fallback configs."

@@ -101,6 +101,7 @@ LINK_PATHS="
 .config/wal/templates/fuzzel.ini
 .config/wal/templates/mako.conf
 .config/wal/templates/colors-waybar.css
+.config/wal/templates/swaylock.conf
 .config/libinput-gestures.conf
 .config/xdg-desktop-portal/labwc-portals.conf
 .config/xdg-desktop-portal-wlr/config
@@ -132,6 +133,7 @@ LINK_PATHS="
 .local/bin/waybar-media
 .local/bin/waybar-tailscale
 .local/bin/xi
+.local/bin/walpalette.py
 .local/share/themes/FunkyPanda/labwc/themerc
 "
 # Paths are HOME-relative in the list above; XDG overrides are handled for
@@ -209,7 +211,7 @@ for d in \
   "$XDG_CACHE_HOME/clipboard-widget/images" "$XDG_CACHE_HOME/clipboard-widget" \
   "$XDG_DATA_HOME/clipboard-widget/images" "$XDG_DATA_HOME/clipboard-widget" \
   "$XDG_CACHE_HOME/pip-window" "$XDG_CACHE_HOME/screenshot" \
-  "$XDG_CACHE_HOME/wal" "$XDG_CACHE_HOME/fuzzel" "$XDG_CACHE_HOME/brightnessctl" \
+  "$XDG_CACHE_HOME/wal" "$XDG_CACHE_HOME/brightnessctl" \
   "$XDG_STATE_HOME/labwc" "$XDG_STATE_HOME" \
   "$HOME/Projects" "$HOME/Pictures/Screenshots" "$HOME/Pictures"
 do

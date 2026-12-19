@@ -5,7 +5,8 @@ Drawn panel (top-right, like the old Gtk version: real sliders for
 brightness / sound / mic with click+drag, arrow keys adjust the
 active slider, buttons grid, power row) but with NO Gtk underneath:
 raw Wayland layer-shell surfaces rendered with Cairo into wl_shm
-buffers, colours inlined from the pywal palette. So it looks and
+buffers, colours from the pywal palette (walpalette.py, same file
+Waybar imports). So it looks and
 behaves the same with no Gtk theme/GNOME stack installed — only
 libwayland-client + python-cairo are needed. A second fullscreen
 layer surface catches click-away. Launching while open closes it
@@ -30,6 +31,32 @@ PID_PATH = os.path.join(RUN, "quick-menu.pid")
 BACKLIGHT = "/sys/class/backlight/intel_backlight"
 DEVNULL = subprocess.DEVNULL
 _TERM_REQUESTED = []
+
+try:
+    from walpalette import PALETTE, hexv, rgb_tuple, substitute as _wal_sub
+except Exception:  # walpalette.py not alongside (script copied elsewhere)
+    PALETTE = {"foreground": "#dedede", "background": "#101010",
+               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
+               "color8": "#9b9b9b", "color10": "#cd7a86"}
+    def hexv(name, fallback=None):
+        return PALETTE.get(name, fallback or "#000000")
+    def rgb_tuple(name):
+        h = hexv(name).lstrip("#")
+        return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+    def _wal_sub(css):
+        for nm in ("foreground", "background", "accent", "color0",
+                   "color1", "color8", "color10"):
+            h = hexv(nm).lstrip("#")
+            trip = ",".join(str(int(h[i:i+2], 16)) for i in (0, 2, 4))
+            css = css.replace("__wal_%s_rgb__" % nm, trip)
+            css = css.replace("__wal_%s__" % nm, "#" + h)
+        return css
+
+# Palette-driven accents (pywal via walpalette; see walpalette.py).
+FG = hexv("foreground")
+C1 = hexv("color1")
+C8 = hexv("color8")
+C10 = hexv("color10")
 
 
 def run(cmd, timeout=10):
@@ -566,7 +593,7 @@ class Panel:
         ctx.arc(x + r, y + r, r, 3.1416, 4.7124)
         ctx.close_path()
 
-    def _text(self, ctx, s, x, y, size=12, color="#dedede", bold=False,
+    def _text(self, ctx, s, x, y, size=12, color=FG, bold=False,
               align="left", maxw=None):
         ctx.select_font_face("DejaVu Sans",
                              cairo.FONT_SLANT_NORMAL,
@@ -601,10 +628,10 @@ class Panel:
         ctx = cairo.Context(surf)
         # panel background + border
         self._rr(ctx, 1, 1, w - 2, h - 2, 12)
-        ctx.set_source_rgba(16 / 255, 16 / 255, 16 / 255, 0.97)
+        ctx.set_source_rgba(*rgb_tuple("background"), 0.97)
         ctx.fill_preserve()
         ctx.set_line_width(2)
-        ctx.set_source_rgb(*self._rgb("#A74F5A"))
+        ctx.set_source_rgb(*self._rgb(C1))
         ctx.stroke()
         # sliders
         for s in self.sliders:
@@ -612,7 +639,7 @@ class Panel:
             active = s["key"] == self.active
             self._cur_text = s["label"]
             self._text(ctx, s["label"], x, y + rh // 2, 12,
-                       "#CD7A86" if active else "#dedede", bold=active,
+                       C10 if active else FG, bold=active,
                        maxw=112)
             tx, ty, tw = s["track"]
             th = 6
@@ -622,7 +649,7 @@ class Panel:
             if active:
                 self._rr(ctx, tx - 4, ty - th // 2 - 4, tw + 8, th + 8, 6)
                 ctx.set_line_width(1)
-                ctx.set_source_rgb(*self._rgb("#CD7A86"))
+                ctx.set_source_rgb(*self._rgb(C10))
                 ctx.stroke()
             self._rr(ctx, tx, ty - th // 2, tw, th, 3)
             ctx.set_source_rgb(*self._rgb("#3a3a3a"))
@@ -630,19 +657,19 @@ class Panel:
             if frac > 0:
                 self._rr(ctx, tx, ty - th // 2,
                          max(6.0, tw * frac), th, 3)
-                ctx.set_source_rgb(*self._rgb("#A74F5A"))
+                ctx.set_source_rgb(*self._rgb(C1))
                 ctx.fill()
             kx = tx + tw * frac
             ctx.arc(kx, ty, 9, 0, 6.2832)
-            ctx.set_source_rgb(*self._rgb("#CD7A86"))
+            ctx.set_source_rgb(*self._rgb(C10))
             ctx.fill()
             ctx.set_line_width(1.5)
-            ctx.set_source_rgb(*self._rgb("#dedede"))
+            ctx.set_source_rgb(*self._rgb(FG))
             ctx.stroke()
             self._cur_text = "{}%".format(val)
             self._text(ctx, "{}%".format(val),
                        x + rw - s["val_w"] - s["mute_w"], y + rh // 2, 12,
-                       "#CD7A86", bold=True, align="right")
+                       C10, bold=True, align="right")
             if s["mute_w"]:
                 self._draw_button(ctx, self.mute_rect,
                                   "Unmute" if self.muted else "Mute",
@@ -650,7 +677,7 @@ class Panel:
         # separators
         for sy in self.seps:
             ctx.set_line_width(2)
-            ctx.set_source_rgb(*self._rgb("#CD7A86"))
+            ctx.set_source_rgb(*self._rgb(C10))
             ctx.move_to(self.PAD, sy)
             ctx.line_to(self.W - self.PAD, sy)
             ctx.stroke()
@@ -661,7 +688,7 @@ class Panel:
                               self.hover == b["id"])
         self._cur_text = "hint"
         self._text(ctx, "←/→ adjust · Tab switches slider · Esc closes",
-                   self.W // 2, self.hint_rect[1] + 9, 10, "#9b9b9b",
+                   self.W // 2, self.hint_rect[1] + 9, 10, C8,
                    align="center")
         surf.flush()
         surf.finish()
@@ -671,7 +698,7 @@ class Panel:
         x, y, w, h = rect
         self._rr(ctx, x, y, w, h, 6)
         if hovered:
-            ctx.set_source_rgb(*self._rgb("#A74F5A"))
+            ctx.set_source_rgb(*self._rgb(C1))
             ctx.fill()
         else:
             ctx.set_line_width(1)
@@ -679,7 +706,7 @@ class Panel:
             ctx.stroke()
         self._cur_text = label
         self._text(ctx, label, x + w // 2, y + h // 2, 12,
-                   "#ffffff" if hovered else "#dedede", align="center",
+                   "#ffffff" if hovered else FG, align="center",
                    maxw=w - 12)
 
     # ---------- hit testing ----------

@@ -115,6 +115,26 @@ GEOM_FILE = os.path.join(
     "pip-window", "{}.geom".format(PIP_ID))
 DEBUG = bool(os.environ.get("PIP_DEBUG"))
 
+try:
+    from walpalette import PALETTE, hexv, rgb_tuple, substitute as _wal_sub
+except Exception:  # walpalette.py not alongside (script copied elsewhere)
+    PALETTE = {"foreground": "#dedede", "background": "#101010",
+               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
+               "color8": "#9b9b9b", "color10": "#cd7a86"}
+    def hexv(name, fallback=None):
+        return PALETTE.get(name, fallback or "#000000")
+    def rgb_tuple(name):
+        h = hexv(name).lstrip("#")
+        return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+    def _wal_sub(css):
+        for nm in ("foreground", "background", "accent", "color0",
+                   "color1", "color8", "color10"):
+            h = hexv(nm).lstrip("#")
+            trip = ",".join(str(int(h[i:i+2], 16)) for i in (0, 2, 4))
+            css = css.replace("__wal_%s_rgb__" % nm, trip)
+            css = css.replace("__wal_%s__" % nm, "#" + h)
+        return css
+
 BORDER = 2                 # CSS border width, drawn inside the allocation
 HOVER_DELAY_MS = 400
 SCROLL_THROTTLE = 0.05
@@ -459,23 +479,23 @@ class PipWindow(Gtk.Application):
                 win, GtkLayerShell.KeyboardMode.ON_DEMAND)
 
         css = Gtk.CssProvider()
-        css.load_from_data(b"""
+        css.load_from_data(_wal_sub("""
           window { background-color: transparent; }
           box.pip-frame {
-            border: 2px solid #A74F5A;
+            border: 2px solid __wal_color1__;
             border-radius: 10px;
-            background-color: #101010;
+            background-color: __wal_background__;
           }
           button.pip-close {
-            background-color: rgba(16,16,16,0.85);
-            color: #dedede;
-            border: 1px solid #A74F5A;
+            background-color: rgba(__wal_background_rgb__,0.85);
+            color: __wal_foreground__;
+            border: 1px solid __wal_color1__;
             border-radius: 12px;
             padding: 0px 6px;
             font-size: 11px;
           }
-          button.pip-close:hover { background-color: #A74F5A; color: #fff; }
-        """)
+          button.pip-close:hover { background-color: __wal_color1__; color: #fff; }
+        """).encode())
         win.get_style_context().add_provider(
             css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
