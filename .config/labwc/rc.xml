@@ -102,11 +102,16 @@
       <action name="ToggleSnapToEdge" direction="right" />
     </keybind>
 
-    <!-- Workspaces: switch (wrap-around on, as GNOME JustPerfection) -->
-    <keybind key="W-Page_Down">
+    <!-- Workspaces: switch (wrap-around on, as GNOME JustPerfection).
+         overrideInhibition: these two stay live even while Moonlight
+         inhibits keybinds, so the 4-finger touchpad swipe
+         (libinput-gestures injects exactly W-Page_Up/Down via wtype)
+         keeps switching workspaces mid-stream. Physical Super+Page
+         keys are likewise exempted — accepted trade-off. -->
+    <keybind key="W-Page_Down" overrideInhibition="yes">
       <action name="GoToDesktop" to="right" wrap="yes" />
     </keybind>
-    <keybind key="W-Page_Up">
+    <keybind key="W-Page_Up" overrideInhibition="yes">
       <action name="GoToDesktop" to="left" wrap="yes" />
     </keybind>
     <keybind key="C-A-Left"><action name="GoToDesktop" to="left" wrap="yes" /></keybind>
@@ -159,6 +164,19 @@
     </keybind>
     <keybind key="Super_L" onRelease="yes">
       <action name="Execute" command="launcher" />
+    </keybind>
+    <!-- Escape hatch for Moonlight's ToggleKeybinds (window rule):
+         works even while keybinds are inhibited; toggles them back.
+         Mouse alternative: click a Waybar workspace pill. -->
+    <keybind key="W-Escape" overrideInhibition="yes">
+      <action name="ToggleKeybinds" />
+    </keybind>
+    <!-- State probe for moonlight-inhibit-watch: while keybinds are
+         active this consumes W-F19 and writes a marker; while
+         inhibited it falls through (unused key in Moonlight). Not
+         overrideInhibition, deliberately. -->
+    <keybind key="W-F19" overrideInhibition="no">
+      <action name="Execute" command="/home/glesas/.local/bin/labwc-inhibit-probe" />
     </keybind>
     <keybind key="W-v">
       <action name="Execute" command="makoctl history" />
@@ -367,7 +385,7 @@
     <device category="Elan TrackPoint">
       <naturalScroll>no</naturalScroll>
       <accelProfile>flat</accelProfile>
-      <pointerSpeed>0.0</pointerSpeed>
+      <pointerSpeed>0.5</pointerSpeed>
       <scrollMethod>onbutton</scrollMethod>
       <scrollButton>274</scrollButton>
     </device>
@@ -391,6 +409,11 @@
     </windowRule>
     <windowRule identifier="*moonlight*">
       <action name="SendToDesktop" to="3" follow="no" />
+      <!-- NOTE: no ToggleKeybinds here — it only affects the window
+           with keyboard focus, and this rule fires at map time while
+           Moonlight is unfocused on ws3. moonlight-inhibit-watch
+           (autostart) sends W-Escape once per Moonlight window when
+           it becomes focused; W-Escape below is the manual override. -->
     </windowRule>
     <!-- PiP on top replacement (browser PiP windows) -->
     <windowRule title="*Picture-in-Picture*">

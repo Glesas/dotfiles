@@ -37,8 +37,14 @@ def main() -> int:
     if ipv6:
         actions.append((f"Copy my IPv6: {ipv6}", copy_action(ipv6)))
 
+    # Always offer "none" explicitly: when an exit node is set this
+    # clears it; when none is set it is a harmless no-op, but its
+    # presence advertises that the exit node can be set to none.
     if current_exit:
-        actions.append((f"Exit node: {current_exit} (clear)",
+        actions.append((f"Exit node: {current_exit} — set to none (clear)",
+                        ["tailscale", "set", "--exit-node="]))
+    else:
+        actions.append(("Exit node: none — set to none (no exit node set)",
                         ["tailscale", "set", "--exit-node="]))
     for peer in (d.get("Peer") or {}).values():
         offers = peer.get("ExitNodeOption") or peer.get("ExitNode")

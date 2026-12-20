@@ -257,6 +257,7 @@ class PipWindow(Gtk.Application):
         self.portal_conn = None
         self.portal_session = None
         self.start_attempts = 0
+        self.portal_heals = 0         # dead-backend restarts attempted
         self.frame_w = self.frame_h = 0     # last delivered frame size
         self.src_w = self.src_h = 0         # source window aspect
         self.last_data = None               # last RGBA frame bytes
@@ -984,11 +985,50 @@ class PipWindow(Gtk.Application):
             lambda conn, res, _u, m=method: self._call_done(conn, res, m),
             None)
 
+    def _restart_dead_portal(self):
+        """Kill the portal frontend + wlr backend by exact exe name
+        (pkill -x can't match the >15-char comm). Both are D-Bus
+        activated and respawn on the next CreateSession."""
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            try:
+                with open("/proc/{}/cmdline".format(pid), "rb") as f:
+                    argv0 = f.read().split(b"\0")[0].decode(errors="replace")
+            except OSError:
+                continue
+            if os.path.basename(argv0) in ("xdg-desktop-portal",
+                                          "xdg-desktop-portal-wlr"):
+                try:
+                    os.kill(int(pid), signal.SIGTERM)
+                    log("killed stale portal pid", pid, argv0)
+                except OSError:
+                    pass
+
     def _call_done(self, conn, res, method):
         try:
             conn.call_finish(res)
         except Exception as exc:
+            # Always logged (not DEBUG-gated): hotcorner launches have
+            # no PIP_DEBUG, and a silent shutdown here is undebuggable.
+            print("pip-window: portal", method, "failed:", exc,
+                  file=sys.stderr, flush=True)
             log("portal", method, "failed:", exc)
+            # Frontend cached a dead wlr backend (it died while the
+            # frontend kept running): ScreenCast vanished from the
+            # frontend object. Restart frontend+backend and retry
+            # instead of dying silently on the first hotcorner hit.
+            if (method == "CreateSession"
+                    and "No such interface" in str(exc)
+                    and "ScreenCast" in str(exc)
+                    and self.portal_heals < 2):
+                self.portal_heals += 1
+                log("dead portal backend cached; restarting portal "
+                    "(heal #{})".format(self.portal_heals))
+                self._restart_dead_portal()
+                GLib.timeout_add(
+                    1500, lambda: (self._start_portal(), False)[-1])
+                return
             # portal-wlr sometimes rejects Start with "Invalid session"
             # if it lands before the backend session is ready; retry.
             if (method == "Start" and "Invalid session" in str(exc)

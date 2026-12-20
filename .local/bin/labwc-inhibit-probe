@@ -1,0 +1,6 @@
+#!/bin/sh
+# labwc-inhibit-probe — action of the W-F19 probe keybind in rc.xml.
+# Touch the marker; moonlight-inhibit-watch checks it to learn whether
+# keybinds are currently active (marker written) or inhibited (not).
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+: > "$RUN/labwc-inhibit-probe"

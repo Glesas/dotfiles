@@ -145,6 +145,40 @@ Notes:
   needs it or it aborts with “Newly generated certificate is unreadable”
   — Void's `moonlight-qt` template forgets both this and `qt6-wayland`;
   same known bug pattern as void-packages#58092 for spotify-qt).
+  **Keyboard isolation (since 2026-12-19):** Moonlight 6.2 does not
+  request the keyboard-shortcuts-inhibit protocol, so labwc binds
+  (Super, Ctrl+Shift+A, workspace keys…) would otherwise fire
+  mid-stream. `~/.local/bin/moonlight-inhibit-watch` (autostart)
+  watches toplevels via wlrctl and, on every focus-IN transition to
+  a Moonlight window, re-asserts inhibition: it sends `W-Escape` —
+  bound in rc.xml with `overrideInhibition="yes"` to labwc's
+  `ToggleKeybinds` action for the focused view. Lessons baked in
+  (2026-12-19 regressions): inhibition is **not** sticky across
+  focus loss/return in practice, so it must be re-asserted per
+  focus-in; a blind single toggle right after focus-in is **racy**
+  (`wlrctl` reports active before labwc's keyboard focus settles,
+  and the toggle can hit the previous window) — so the watcher
+  **verifies**: `W-F19` in rc.xml has a non-override probe bind whose
+  action (`~/.local/bin/labwc-inhibit-probe`) touches
+  `$XDG_RUNTIME_DIR/labwc-inhibit-probe`. Sending W-F19 writes the
+  marker iff keybinds are actually active in the focused view; the
+  watcher toggles and re-probes until the marker stops appearing
+  (≤6 attempts; log in `$XDG_RUNTIME_DIR/moonlight-inhibit.log`
+  shows `probe: keybinds active` / `verified inhibited`). While
+  Moonlight stays focused it never probes again, so a manual toggle
+  is not fought. (`ToggleKeybinds` only affects the focused window,
+  which is why it is *not* in the Moonlight windowRule — that fires
+  at map time, unfocused.) **Escape hatch:** `Super+Escape` while in
+  Moonlight toggles binds back for the current focus period (also
+  re-fires on each focus return), or click a Waybar workspace pill.
+  Note the earlier launcher-only Moonlight exemption (§5) is now
+  mostly redundant but harmless. **Touchpad exception:** the
+  `W-Page_Up`/`W-Page_Down` workspace binds carry
+  `overrideInhibition="yes"`, so the 4-finger swipe
+  (libinput-gestures injects exactly those via wtype, §9) keeps
+  switching workspaces mid-stream; physical Super+Page works too —
+  accepted trade-off. The 3-finger Mouse4/5 uinput buttons are
+  unaffected by inhibition.
 - `CopyQ` + KF6/PySide deps are still installed but **unused** since the
   clipboard widget replaced it (see §6); removal list in the inventory
   file includes it if the user wants the space back.
@@ -222,7 +256,12 @@ scripts must emit `{"text": ..., "tooltip": ..., "class": ...}` JSON for
 `return-type: json`; escape nothing by hand, use `json.dumps`.
 
 **Bar over fullscreen while the app drawer is open**: the normal bar
-(layer `top`) sits under fullscreen windows. The drawer binds
+(layer `top`) sits under fullscreen windows. **Moonlight exemption**
+(since 2026-12-19): if the active toplevel's app_id contains
+`moonlight`, `launcher` exits immediately — Super/a drawer bind
+inside a Moonlight stream pops neither fuzzel nor the overlay bar,
+and the Super tap itself is a no-op (not forwarded to the host).
+The drawer binds
 (Super_L release, Super+A, Alt+F2, XF86Search in rc.xml) therefore
 call `~/.local/bin/launcher`, which starts a *second, temporary*
 Waybar from `config-overlay.jsonc` (layer `overlay`), runs fuzzel,
@@ -429,8 +468,10 @@ script — signatures put new_id first, e.g. get_layer_surface
 
 `tailscale-menu` (bar TS click or QS → Tailscale…): parses
 `tailscale status --json` — own IPv4/IPv6 (copy via wl-copy), current
-exit node (`Self.ExitNodeStatus.HostName`, clear with
-`tailscale set --exit-node=`), per-peer “Use exit node” for peers with
+exit node (`Self.ExitNodeStatus.HostName`; the menu always carries a
+“set to none” entry — `tailscale set --exit-node=` — which clears the
+current exit node, or states “none” when none is set), per-peer
+“Use exit node” for peers with
 `ExitNodeOption` (e.g. the Mac mini), copy-any-peer-IP lines, account
 switch (execs `~/Projects/fp-trackpad-binds/fp-tailscale-toggle.py`),
 interface up/down. The daemon is a runit service (`tailscaled`,
@@ -578,9 +619,19 @@ xdg-desktop-portal may cache the dead backend list: `CreateSession`
 then fails with `UnknownMethod: No such interface
 "org.freedesktop.portal.ScreenCast"` and the hot corner appears
 dead (pip-window exits instantly; its output now lands in
-`~/.cache/pip-window/pip-toggle.log`). Restart **both**
-(`pkill -x xdg-desktop-portal-wlr; pkill -x xdg-desktop-portal`);
-both respawn on the next capture. (6) Zen
+`~/.cache/pip-window/pip-toggle.log`). Restart **both** by PID
+(`kill <frontend-pid>` suffices — it respawns on the next capture,
+re-activating the wlr backend); note `pkill -x
+xdg-desktop-portal-wlr` silently matches **nothing** (comm is
+truncated to 15 chars) and `pkill -f xdg-desktop-portal-wlr` from an
+interactive shell kills that shell itself — use bracket patterns or
+PIDs. Since 2026-12-19 pip-window also self-heals this case
+(`_restart_dead_portal` in `_call_done`, ≤2 retries, kills
+frontend+wlr by /proc cmdline and retries CreateSession) and
+portal-call failures are now logged unconditionally (not only
+under `PIP_DEBUG`, which hotcorner launches don't set — that
+silence is what made the 2026-12-19 outage look like a mystery
+crash with an empty log). (6) Zen
 popups broke after `wlr-randr --off/--on`; DPMS must use `wlopm`
 (§14 gotcha #21). `PIP_DEBUG=1` logs portal/scroll/drag/frame size
 and a `frames rx=… tx=… qsize=…` line every 2 s (on the 60 Hz

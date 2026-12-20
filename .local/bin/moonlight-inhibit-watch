@@ -1,0 +1,89 @@
+#!/bin/sh
+# moonlight-inhibit-watch — while a Moonlight window is focused, no
+# labwc keybinds fire: every system key goes to the stream.
+#
+# Mechanism: labwc's ToggleKeybinds action (bound to W-Escape with
+# overrideInhibition="yes" in rc.xml) toggles keybind inhibition for
+# the currently keyboard-focused view. Facts learned empirically
+# (2026-12-19):
+#   * inhibition is LOST when focus leaves the view and returns
+#     (swipe away/back, alt-tab), so it must be re-asserted on every
+#     focus-IN transition to Moonlight;
+#   * a single blind W-Escape right at focus-in is racy (wlrctl
+#     reports active before labwc's keyboard focus settles) and
+#     sometimes lands on the previous window.
+# So we VERIFY instead of assuming: W-F19 has a probe bind (not
+# overrideInhibition) whose action touches $RUN/labwc-inhibit-probe.
+# Sending W-F19 writes the marker iff keybinds are currently active in
+# the focused view. On each focus-in we re-assert with W-Escape and
+# re-probe until the marker stops appearing (bounded retries).
+#
+# Escape hatch: W-Escape while streaming toggles binds back on for
+# the current focus period; or click a Waybar workspace pill.
+#
+# Log: $XDG_RUNTIME_DIR/moonlight-inhibit.log
+set -u
+
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+LOG="$RUN/moonlight-inhibit.log"
+MARK="$RUN/labwc-inhibit-probe"
+log_line() { printf '%s %s\n' "$(date +%H:%M:%S)" "$1" >> "$LOG" 2>/dev/null || true; }
+
+# Echo the app_id of the active toplevel if it is Moonlight; nothing
+# otherwise (or on any wlrctl error).
+moonlight_active() {
+  timeout 3 wlrctl toplevel list 2>/dev/null | while IFS= read -r line; do
+    app_id=${line%%:*}
+    case "$(printf '%s' "$app_id" | tr '[:upper:]' '[:lower:]')" in
+      *moonlight*)
+        timeout 3 wlrctl toplevel find "app_id:$app_id" \
+          "title:${line#*: }" state:active >/dev/null 2>&1 \
+          && printf '%s\n' "$app_id"
+        ;;
+    esac
+  done
+}
+
+# Return 0 (true) if keybinds are ACTIVE in the focused view, i.e. the
+# probe keybind fired. 1 if inhibited.
+probe_active() {
+  rm -f "$MARK"
+  wtype -M logo -k F19 2>/dev/null || return 1
+  # give labwc + the Execute action time to create the marker
+  i=0
+  while [ $i -lt 10 ]; do
+    [ -f "$MARK" ] && return 0
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Re-assert inhibition on the focused view until verified (or give up).
+assert_inhibited() {
+  attempt=1
+  while [ $attempt -le 6 ]; do
+    if ! probe_active; then
+      [ $attempt -gt 1 ] && log_line "verified inhibited (attempt $attempt)"
+      return 0
+    fi
+    log_line "probe: keybinds active; sending W-Escape (attempt $attempt)"
+    wtype -M logo -k Escape 2>/dev/null || log_line "wtype failed"
+    sleep 0.25
+    attempt=$((attempt + 1))
+  done
+  log_line "WARN: could not verify inhibition after 6 attempts"
+  return 1
+}
+
+prev=""
+log_line "started"
+while true; do
+  cur=$(moonlight_active)
+  if [ -n "$cur" ] && [ -z "$prev" ]; then
+    log_line "focus-in to $cur"
+    assert_inhibited
+  fi
+  prev=$cur
+  sleep 0.5
+done

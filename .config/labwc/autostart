@@ -83,3 +83,8 @@ command -v gsr-ui >/dev/null 2>&1 && gsr-ui launch-hide-announce &
 
 # Steam (window rule in rc.xml sends it to workspace 2, no focus switch)
 command -v steam >/dev/null 2>&1 && steam &
+
+# Moonlight keybind inhibition watcher: sends W-Escape (ToggleKeybinds)
+# once per Moonlight window when it becomes focused, so no labwc
+# keybinds fire while streaming (see rc.xml W-Escape override bind).
+~/.local/bin/moonlight-inhibit-watch &

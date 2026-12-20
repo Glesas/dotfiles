@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """clipboard-widget — GNOME Clipboard Indicator clone for labwc/Waybar.
 
-Panel (top-right, layer-shell): pinned items on top, this-session copies
-below. Pins persist in ~/.local/share/clipboard-widget/ (text in
+Panel (top-right, layer-shell): two independently scrolling sections —
+pinned items in a capped-height box on top (scroll inside it to see all
+pins), this-session copies below it, always visible without scrolling
+through the pins first. Pins persist in ~/.local/share/clipboard-widget/ (text in
 pins.json, images as files; own 50 MB cap, oldest evicted first with a
 warning — never the newest pin); session history persists separately in
 ~/.cache/clipboard-widget/ (5 MB cap, oldest pruned first).
@@ -217,13 +219,35 @@ class Widget:
         panel.set_size_request(460, 700)
         self.win.add(panel)
 
+        # Two sections, each scrolling independently: pins get a capped
+        # box (~8 rows) so a long pin list never pushes the session
+        # history below the fold; the session box takes the rest.
+        self.pins_label = self._section_label("📌 Pinned")
+        panel.pack_start(self.pins_label, False, False, 0)
+        self.pins_scrolled = Gtk.ScrolledWindow()
+        self.pins_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.pins_scrolled.set_propagate_natural_height(True)
+        self.pins_scrolled.set_min_content_height(0)
+        self.pins_scrolled.set_max_content_height(240)
+        self.pins_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.pins_scrolled.add(self.pins_box)
+        panel.pack_start(self.pins_scrolled, False, False, 0)
+
+        sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        sep.set_size_request(-1, 2)
+        panel.pack_start(sep, False, False, 0)
+
+        self.sess_label = self._section_label("🕐 This session")
+        panel.pack_start(self.sess_label, False, False, 0)
         self.scrolled = Gtk.ScrolledWindow()
         self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scrolled.set_propagate_natural_height(True)
         self.scrolled.set_min_content_height(120)
-        self.scrolled.set_max_content_height(650)
-        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.scrolled.add(self.content)
+        self.scrolled.set_max_content_height(380)
+        self.sess_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.scrolled.add(self.sess_box)
+        # Back-compat alias (session box was the old single content box).
+        self.content = self.sess_box
         panel.pack_start(self.scrolled, True, True, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.private_btn = Gtk.Button()
@@ -646,18 +670,22 @@ class Widget:
     def _rebuild(self):
         self._building = True
         self._current_hash = self._clipboard_hash()
-        for child in list(self.content.get_children()):
-            self.content.remove(child)
+        for box in (self.pins_box, self.sess_box):
+            for child in list(box.get_children()):
+                box.remove(child)
         self.private_btn.set_label(
             f"🕵 Private: {'ON' if self._is_private() else 'OFF'}")
+        self.pins_label.set_text(f"📌 Pinned ({len(self.pins)})")
 
         if self.pins:
             for i, pin in enumerate(self.pins):
-                self.content.pack_start(
+                self.pins_box.pack_start(
                     self._make_row(pin, PIN_IMGS, True, i), False, False, 0)
-            sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
-            sep.set_size_request(-1, 2)
-            self.content.pack_start(sep, False, False, 0)
+        else:
+            lbl = Gtk.Label(label="No pins yet — press 📍 on any item")
+            lbl.set_xalign(0)
+            lbl.get_style_context().add_class("empty")
+            self.pins_box.pack_start(lbl, False, False, 0)
         session = load_session()
         pinned_hashes = {p.get("hash") for p in self.pins}
         shown = 0
@@ -666,7 +694,7 @@ class Widget:
                 break
             if entry_hash(entry, SESS_IMGS) in pinned_hashes:
                 continue
-            self.content.pack_start(
+            self.sess_box.pack_start(
                 self._make_row(entry, SESS_IMGS, False), False, False, 0)
             shown += 1
         if shown == 0:
@@ -674,8 +702,9 @@ class Widget:
                             + (" (private mode on)" if self._is_private() else ""))
             lbl.set_xalign(0)
             lbl.get_style_context().add_class("empty")
-            self.content.pack_start(lbl, False, False, 0)
-        self.content.show_all()
+            self.sess_box.pack_start(lbl, False, False, 0)
+        self.pins_box.show_all()
+        self.sess_box.show_all()
         self._building = False
 
     def run(self):

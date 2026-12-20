@@ -13,6 +13,24 @@
 # Bound in rc.xml to Super_L (release), Super+A, Alt+F2, XF86Search.
 set -u
 
+# Moonlight exemption: a Super tap (or W-a/A-F2/XF86Search) while
+# Moonlight is the active window must not pop the drawer/bar at all —
+# the session stays fully focused on the Moonlight stream. (labwc
+# keybinds have no per-window condition, so the guard lives here;
+# the Super press itself is a no-op in Moonlight, not forwarded.)
+if command -v wlrctl >/dev/null 2>&1; then
+  active_moonlight=$(wlrctl toplevel list 2>/dev/null | while IFS= read -r line; do
+    app_id=${line%%:*}
+    case "$(printf '%s' "$app_id" | tr '[:upper:]' '[:lower:]')" in
+      *moonlight*)
+        wlrctl toplevel find "app_id:$app_id" "title:${line#*: }" \
+          state:active >/dev/null 2>&1 && printf '%s' "$app_id"
+        ;;
+    esac
+  done)
+  [ -n "$active_moonlight" ] && exit 0
+fi
+
 RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PIDFILE="$RUN/waybar-overlay.pid"
 OVL_PID=""
