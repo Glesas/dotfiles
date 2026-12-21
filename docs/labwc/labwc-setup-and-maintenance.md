@@ -794,8 +794,11 @@ session (a stale GNOME-session env was the original failure mode).
 **Single source of truth: pywal.** Palette is generated from the
 wallpaper `~/Pictures/fp21.png` ("Funky Panda"): bg `#101010`,
 fg `#dedede`, reds `#A74F5A` (color1/9) / `#CD7A86` (color2/10), pinks
-`#D998A2`, greys `#919090/#9b9b9b`. The deep red `#7d2528` in borders is
-carried over from the old GNOME OpenBar accent.
+`#D998A2`, greys `#919090/#9b9b9b`. All border/accent hues derive
+from the palette (`color1` — Waybar bottom border, labwc active
+border/hover, menu/OSD borders); a former hard-coded deep-red
+`#7d2528` literal in the templates was removed 2026-12-21 — it
+pinned the red regardless of wallpaper.
 
 Flow: templates in `~/.config/wal/templates/{labwc-themerc,fuzzel.ini,
 mako.conf,colors-waybar.css,swaylock.conf}` (pywal placeholders
@@ -833,9 +836,9 @@ fills, and a few dark greys (track/button backgrounds).
    `~/.config/waybar/colors-waybar.css` symlink with an edited copy —
    Waybar and all walpalette widgets follow it immediately (restart
    them). mako/fuzzel/labwc/swaylock still read the wal cache.
-2. *Pin a literal in a template* (e.g. `@define-color accent #7d2528;`
-   in `colors-waybar.css`, or the border colours in `labwc-themerc`)
-   and re-run wal — survives future wallpaper changes.
+2. *Pin a literal in a template* (replace a `{color1}` placeholder
+   with a literal in `labwc-themerc`/`colors-waybar.css`) and re-run
+   wal — survives future wallpaper changes.
 3. `$WAL_PALETTE_FILE=/path/to.css` re-themes just the python widgets
    for one launch/session.
 To re-skin everything to a new image: `wal -i <img> -n -t`, then

@@ -32,7 +32,7 @@ try:
     from walpalette import PALETTE, hexv, rgb_tuple
 except Exception:  # walpalette.py not alongside (script copied elsewhere)
     PALETTE = {"foreground": "#dedede", "background": "#101010",
-               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
+               "color0": "#101010", "color1": "#a74f5a",
                "color8": "#9b9b9b", "color10": "#cd7a86"}
     def hexv(name, fallback=None):
         return PALETTE.get(name, fallback or "#000000")

@@ -22,7 +22,3 @@
 @define-color color15 {color15};
 @define-color background {background};
 @define-color foreground {foreground};
-/* Manual accent (deep red carried over from the old GNOME OpenBar
- * accent) — a literal on purpose: edit here to change the bar's bottom
- * border etc. independently of the wallpaper-derived palette. */
-@define-color accent #7d2528;

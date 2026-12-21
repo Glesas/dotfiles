@@ -1,7 +1,7 @@
-! Funky Panda 2021 — labwc theme (rendered by pywal from fp21.png,
-! deep red #7d2528 carried over from the old GNOME OpenBar accent)
+! Funky Panda 2021 — labwc theme (rendered by pywal from fp21.png;
+! all hues derive from the wal palette — active border/hover = color1).
 border.width: 3
-window.active.border.color: #7d2528
+window.active.border.color: #A74F5A
 window.inactive.border.color: #2e2e2e
 window.active.title.bg: Solid
 window.active.title.bg.color: #101010
@@ -13,7 +13,7 @@ window.active.button.unpressed.image.color: #dedede
 window.inactive.button.unpressed.image.color: #9b9b9b
 window.active.button.close.unpressed.image.color: #CD7A86
 window.inactive.button.close.unpressed.image.color: #9b9b9b
-window.button.hover.bg.color: #a74f5a40
+window.button.hover.bg.color: #A74F5A40
 window.button.hover.bg.corner-radius: 4
 window.active.shadow.size: 0
 window.inactive.shadow.size: 0
@@ -31,4 +31,4 @@ osd.border.width: 2
 osd.border.color: #A74F5A
 osd.label.text.color: #dedede
 osd.window-switcher.style-classic.item.active.border.color: #CD7A86
-osd.window-switcher.style-classic.item.active.bg.color: #a74f5a55
+osd.window-switcher.style-classic.item.active.bg.color: #A74F5A55

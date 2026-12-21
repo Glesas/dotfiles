@@ -119,7 +119,7 @@ try:
     from walpalette import PALETTE, hexv, rgb_tuple, substitute as _wal_sub
 except Exception:  # walpalette.py not alongside (script copied elsewhere)
     PALETTE = {"foreground": "#dedede", "background": "#101010",
-               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
+               "color0": "#101010", "color1": "#a74f5a",
                "color8": "#9b9b9b", "color10": "#cd7a86"}
     def hexv(name, fallback=None):
         return PALETTE.get(name, fallback or "#000000")
@@ -127,7 +127,7 @@ except Exception:  # walpalette.py not alongside (script copied elsewhere)
         h = hexv(name).lstrip("#")
         return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
     def _wal_sub(css):
-        for nm in ("foreground", "background", "accent", "color0",
+        for nm in ("foreground", "background", "color0",
                    "color1", "color8", "color10"):
             h = hexv(nm).lstrip("#")
             trip = ",".join(str(int(h[i:i+2], 16)) for i in (0, 2, 4))

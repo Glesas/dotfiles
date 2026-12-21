@@ -29,7 +29,6 @@ FALLBACK = {
     "foreground": "#dedede",
     "background": "#101010",
     "cursor": "#dedede",
-    "accent": "#7d2528",
     "color0": "#101010",
     "color1": "#a74f5a",
     "color2": "#cd7a86",
@@ -102,7 +101,7 @@ def rgb_triplet(name):
     return ",".join(str(int(h[i:i + 2], 16)) for i in (0, 2, 4))
 
 
-def substitute(css, tokens=("foreground", "background", "accent",
+def substitute(css, tokens=("foreground", "background",
                              "color0", "color1", "color8", "color10")):
     """Replace __wal_<name>__ / __wal_<name>_rgb__ placeholders in a CSS
     string with palette values. Use tokens in CSS instead of F-strings
