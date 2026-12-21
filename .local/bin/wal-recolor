@@ -1,0 +1,22 @@
+#!/bin/sh
+# wal-recolor — run pywal, then tell labwc to re-read its theme.
+#
+# Why: Waybar reloads its CSS live when the rendered colours change,
+# but labwc only re-reads ~/.local/share/themes/FunkyPanda/labwc/
+# themerc on reconfigure — so after a plain `wal -i <img>` the bar
+# follows the new palette while every window border stays the old
+# colour until `labwc -r` (or the quick-settings "Reload labwc"
+# button). This wrapper does both steps:
+#
+#   wal-recolor -i ~/Pictures/new-wallpaper.png -n -t
+#
+# Extra args are passed through to wal untouched. Inside a labwc
+# session only; outside one the reconfigure is skipped silently.
+set -u
+
+wal "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  labwc -r >/dev/null 2>&1 || true
+fi
+exit "$rc"

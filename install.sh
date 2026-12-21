@@ -108,6 +108,7 @@ for p in \
   .local/bin/tailscale-menu \
   .local/bin/waybar-media \
   .local/bin/waybar-tailscale \
+  .local/bin/wal-recolor \
   .local/bin/walpalette.py \
   .local/bin/xi \
   .local/share/themes/FunkyPanda/labwc/themerc \

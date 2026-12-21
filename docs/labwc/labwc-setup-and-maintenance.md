@@ -841,9 +841,16 @@ fills, and a few dark greys (track/button backgrounds).
    wal — survives future wallpaper changes.
 3. `$WAL_PALETTE_FILE=/path/to.css` re-themes just the python widgets
    for one launch/session.
-To re-skin everything to a new image: `wal -i <img> -n -t`, then
-restart waybar + relaunch widgets (mako/fuzzel/swaylock pick the
-cache files up on next launch; labwc theme on next login). Adding a *new*
+To re-skin everything to a new image: `wal-recolor -i <img> -n -t`
+(wrapper: runs wal, then `labwc -r`), or plain `wal -i <img> -n -t`
+followed by `labwc -r` / the quick-settings **Reload labwc** button.
+The reconfigure step matters: Waybar reloads its CSS live when the
+rendered colours change, but labwc only re-reads the themerc on
+reconfigure — skipping it leaves every window border in the old
+palette while the bar already shows the new one (verified
+2026-12-21: green test border appeared on the next spawned window
+after `labwc -r`). mako/fuzzel/swaylock pick the cache files up on
+next launch. Adding a *new*
 wal-driven file: drop a template in `~/.config/wal/templates/`,
 symlink its rendered name from the live config path (mirror
 `install.sh`'s pywal block), done. GTK apps use `Graphite-Dark` +

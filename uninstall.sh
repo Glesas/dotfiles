@@ -135,6 +135,7 @@ LINK_PATHS="
 .local/bin/waybar-media
 .local/bin/waybar-tailscale
 .local/bin/xi
+.local/bin/wal-recolor
 .local/bin/walpalette.py
 .local/share/themes/FunkyPanda/labwc/themerc
 "
