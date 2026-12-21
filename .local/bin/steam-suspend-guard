@@ -1,0 +1,31 @@
+#!/bin/sh
+# steam-suspend-guard stop|cont — freeze Steam across suspend/resume.
+#
+# Steam (steamwebhelper/CEF) frequently glitches or restarts-loop after
+# suspend: its GPU/watchdog timers fire while the machine is asleep or
+# the display context is gone, processes hang, and the client comes
+# back wedged. SIGSTOP before sleep + SIGCONT after resume keeps the
+# whole Steam process tree frozen in a consistent state instead, so it
+# wakes exactly as it slept.
+#
+# Wired into swayidle (autostart):
+#   before-sleep   'steam-suspend-guard stop; swaylock -f'
+#   after-resume   'steam-suspend-guard cont'
+#   timeout 900 ... resume 'steam-suspend-guard cont'   (fallback thaw)
+# Idempotent: stopping an already-stopped or absent Steam is a no-op.
+set -u
+
+case "${1:-}" in
+  stop) sig=STOP ;;
+  cont) sig=CONT ;;
+  *) echo "usage: $0 stop|cont" >&2; exit 2 ;;
+esac
+
+# Match the client + webhelper by comm name (not cmdline, so this
+# script's own reader lines can never match). pgrep -x needs exact
+# comm; both names fit the 15-char comm limit.
+for name in steam steamwebhelper; do
+  pids=$(pgrep -x "$name" 2>/dev/null || true)
+  [ -n "$pids" ] && kill "-$sig" $pids 2>/dev/null || true
+done
+exit 0

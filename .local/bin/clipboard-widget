@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""clipboard-widget — GNOME Clipboard Indicator clone for labwc/Waybar.
+"""clipboard-widget — GNOME Clipboard Indicator clone for labwc/Waybar,
+drawn panel (top-right) with NO Gtk underneath: raw Wayland
+layer-shell + Cairo into wl_shm buffers, exactly like quick-menu, so
+it is coloured the labwc/pywal way on any distro/theme (walpalette.py)
+and never depends on a Gtk theme being installed/configured.
 
-Panel (top-right, layer-shell): two independently scrolling sections —
-pinned items in a capped-height box on top (scroll inside it to see all
-pins), this-session copies below it, always visible without scrolling
-through the pins first. Pins persist in ~/.local/share/clipboard-widget/ (text in
-pins.json, images as files; own 50 MB cap, oldest evicted first with a
-warning — never the newest pin); session history persists separately in
-~/.cache/clipboard-widget/ (5 MB cap, oldest pruned first).
-Private mode toggle stops session recording. Launching while open
-closes the panel (toggle). Clicking an item copies it and closes.
+Layout (like the old Gtk version): "Pinned" section (capped-height,
+scrollable) over "This session" (scrolls independently). Row click
+copies to clipboard and closes; per-row buttons: View (images,
+fullscreen preview), Pin/Unpin, Delete. Footer: Private-mode toggle
+(stops recording) + Clear session. Radio dot marks the item currently
+on the clipboard. Esc / click-away / second launch closes (toggle).
+Launching closes quick-menu if open, and vice versa — the two
+top-right panels never stack.
+
+Pins persist in ~/.local/share/clipboard-widget/ (50 MB cap, oldest
+evicted first, newest never); session history in
+~/.cache/clipboard-widget/ (5 MB cap, pruned by clipboard-add).
 """
 import fcntl
 import glob
@@ -21,18 +28,28 @@ import signal
 import subprocess
 import sys
 
-import gi
+try:
+    from walpalette import PALETTE, hexv, rgb_tuple
+except Exception:  # walpalette.py not alongside (script copied elsewhere)
+    PALETTE = {"foreground": "#dedede", "background": "#101010",
+               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
+               "color8": "#9b9b9b", "color10": "#cd7a86"}
+    def hexv(name, fallback=None):
+        return PALETTE.get(name, fallback or "#000000")
+    def rgb_tuple(name):
+        h = hexv(name).lstrip("#")
+        return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-gi.require_version("GdkPixbuf", "2.0")
-gi.require_version("GtkLayerShell", "0.1")
-from gi.repository import Gdk, GdkPixbuf, Gtk, GtkLayerShell, Pango  # noqa: E402
+FG = hexv("foreground")
+C1 = hexv("color1")
+C8 = hexv("color8")
+C10 = hexv("color10")
+WHITE = "#ffffff"
 
 HOME = os.path.expanduser("~")
 RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 SESS_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME")
-                                       or os.path.join(HOME, ".cache"),
+                        or os.path.join(HOME, ".cache"),
                         "clipboard-widget")
 SESS_FILE = os.path.join(SESS_DIR, "session.jsonl")
 SESS_IMGS = os.path.join(SESS_DIR, "images")
@@ -43,33 +60,12 @@ PIN_FILE = os.path.join(PIN_DIR, "pins.json")
 PIN_IMGS = os.path.join(PIN_DIR, "images")
 LOCK_PATH = os.path.join(RUN, "clipboard-widget.lock")
 PID_PATH = os.path.join(RUN, "clipboard-widget.pid")
-
-try:
-    from walpalette import PALETTE, hexv, rgb_tuple, substitute as _wal_sub
-except Exception:  # walpalette.py not alongside (script copied elsewhere)
-    PALETTE = {"foreground": "#dedede", "background": "#101010",
-               "accent": "#7d2528", "color0": "#101010", "color1": "#a74f5a",
-               "color8": "#9b9b9b", "color10": "#cd7a86"}
-    def hexv(name, fallback=None):
-        return PALETTE.get(name, fallback or "#000000")
-    def rgb_tuple(name):
-        h = hexv(name).lstrip("#")
-        return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
-    def _wal_sub(css):
-        for nm in ("foreground", "background", "accent", "color0",
-                   "color1", "color8", "color10"):
-            h = hexv(nm).lstrip("#")
-            trip = ",".join(str(int(h[i:i+2], 16)) for i in (0, 2, 4))
-            css = css.replace("__wal_%s_rgb__" % nm, trip)
-            css = css.replace("__wal_%s__" % nm, "#" + h)
-        return css
+_TERM_REQUESTED = []
 
 
 def acquire_or_toggle():
     """Single-instance via flock (non-inheritable fd: children like
     wl-copy won't hold it). Second launch closes the running panel."""
-    import fcntl
-
     os.makedirs(RUN, exist_ok=True)
     fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -86,18 +82,32 @@ def acquire_or_toggle():
     return fd
 
 
+def kill_peer_panel():
+    """Close quick-menu if open (both are top-right panels; quick-menu
+    kills us the same way on its startup)."""
+    try:
+        pid = int(open(os.path.join(RUN, "quick-menu.pid")).read().strip())
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+
+
 def load_pins():
     os.makedirs(PIN_IMGS, exist_ok=True)
     if os.path.exists(PIN_FILE):
         try:
-            return json.load(open(PIN_FILE))
+            with open(PIN_FILE) as f:
+                return json.load(f)
         except Exception:
             return []
     # Seed from the GNOME-cache rescue export (one-off migration).
     pins = []
     exports = sorted(glob.glob(os.path.join(HOME, "clipboard-pins-export-*", "pins.txt")))
     if exports:
-        text = open(exports[-1]).read().rstrip("\n")
+        try:
+            text = open(exports[-1]).read().rstrip("\n")
+        except OSError:
+            text = ""
         if text:
             pins.append({"kind": "text", "text": text,
                          "hash": hashlib.md5(text.encode()).hexdigest()})
@@ -121,7 +131,7 @@ def load_session():
         return []
 
 
-def entry_hash(entry, base_dir):
+def entry_hash(entry, base_dir=None):
     if entry.get("hash"):
         return entry["hash"]
     if entry.get("kind") == "text":
@@ -139,595 +149,1558 @@ def entry_data(entry, base_dir):
         return mime, f.read()
 
 
-def thumb_pixbuf(path):
+def clipboard_hash():
     try:
-        pb = GdkPixbuf.Pixbuf.new_from_file(path)
+        r = subprocess.run(["wl-paste", "--list-types"],
+                           capture_output=True, timeout=2)
+        types = r.stdout.decode(errors="ignore").splitlines() if r else []
+        for mime in ("image/gif", "image/png", "text/plain"):
+            if mime in types:
+                r = subprocess.run(["wl-paste", "--type", mime],
+                                   capture_output=True, timeout=2)
+                if r.returncode == 0 and r.stdout:
+                    return hashlib.md5(r.stdout).hexdigest()
     except Exception:
-        return None, None
-    w, h = pb.get_width(), pb.get_height()
-    if h > 0:
-        nw = max(16, int(w * 44 / h))
-        pb = pb.scale_simple(nw, 44, GdkPixbuf.InterpType.BILINEAR)
-    return pb, (w, h)
+        pass
+    return None
 
 
-class Widget:
-    def __init__(self):
-        self.pins = load_pins()
-        # Known state on a fresh account: the panel may be opened before
-        # any clipboard recorder has run, so create both stores here.
-        os.makedirs(SESS_IMGS, exist_ok=True)
-        os.makedirs(PIN_IMGS, exist_ok=True)
-        # Catch window (created first = below): fullscreen transparent
-        # layer; clicks landing on it close the panel.
-        self.catch_win = Gtk.Window()
-        GtkLayerShell.init_for_window(self.catch_win)
-        GtkLayerShell.set_layer(self.catch_win, GtkLayerShell.Layer.OVERLAY)
-        for _edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
-                      GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
-            GtkLayerShell.set_anchor(self.catch_win, _edge, True)
-        GtkLayerShell.set_keyboard_mode(
-            self.catch_win, GtkLayerShell.KeyboardMode.ON_DEMAND)
-        catch_css = Gtk.CssProvider()
-        catch_css.load_from_data(b"window { background-color: transparent; }")
-        self.catch_win.get_style_context().add_provider(
-            catch_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        catch_ev = Gtk.EventBox()
-        catch_ev.connect("button-press-event", lambda _e, _ev: self._close())
-        self.catch_win.add(catch_ev)
-
-        # Panel window (above catch): small top-right surface; the window
-        # CSS background paints it (proven reliable).
-        self.win = Gtk.Window()
-        GtkLayerShell.init_for_window(self.win)
-        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
-        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
-        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
-        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 38)
-        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 8)
-        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
-                     GtkLayerShell.KeyboardMode.ON_DEMAND)
-        GtkLayerShell.set_keyboard_mode(self.win, kb)
-        self.win.set_size_request(460, -1)
-
-        css = Gtk.CssProvider()
-        css.load_from_data(_wal_sub("""
-          window { background-color: rgba(__wal_background_rgb__,0.97);
-                   border: 2px solid __wal_color1__; border-radius: 12px; }
-          scrolledwindow, scrolledwindow > viewport {
-                      background-color: rgba(__wal_background_rgb__,0.97); }
-          button { background-color: transparent; color: __wal_foreground__;
-                   border-radius: 6px; padding: 1px 5px; font-size: 11px; }
-          button:hover { background-color: __wal_color1__; color: #ffffff; }
-          label.radio-on { color: __wal_color10__; font-size: 11px; }
-          label.radio-off { color: __wal_color8__; font-size: 11px; }
-          label.title { color: __wal_foreground__; font-weight: bold; font-size: 14px; }
-          label.section { color: __wal_color10__; font-weight: bold; font-size: 12px; }
-          label.item { color: __wal_foreground__; font-size: 12px; }
-          label.empty { color: __wal_color8__; font-size: 12px; font-style: italic; }
-          eventbox.row:hover { background-color: rgba(__wal_color1_rgb__,0.35); }
-          separator { background-color: __wal_color10__; min-height: 2px;
-                      margin-top: 6px; margin-bottom: 6px; }
-          box.preview-frame { background-color: rgba(__wal_background_rgb__,0.96);
-                              border: 2px solid __wal_color1__; border-radius: 12px;
-                              padding: 10px; }
-        """).encode())
-        self.win.get_style_context().add_provider(
-            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
-        panel.set_size_request(460, 700)
-        self.win.add(panel)
-
-        # Two sections, each scrolling independently: pins get a capped
-        # box (~8 rows) so a long pin list never pushes the session
-        # history below the fold; the session box takes the rest.
-        self.pins_label = self._section_label("📌 Pinned")
-        panel.pack_start(self.pins_label, False, False, 0)
-        self.pins_scrolled = Gtk.ScrolledWindow()
-        self.pins_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.pins_scrolled.set_propagate_natural_height(True)
-        self.pins_scrolled.set_min_content_height(0)
-        self.pins_scrolled.set_max_content_height(240)
-        self.pins_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.pins_scrolled.add(self.pins_box)
-        panel.pack_start(self.pins_scrolled, False, False, 0)
-
-        sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
-        sep.set_size_request(-1, 2)
-        panel.pack_start(sep, False, False, 0)
-
-        self.sess_label = self._section_label("🕐 This session")
-        panel.pack_start(self.sess_label, False, False, 0)
-        self.scrolled = Gtk.ScrolledWindow()
-        self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.scrolled.set_propagate_natural_height(True)
-        self.scrolled.set_min_content_height(120)
-        self.scrolled.set_max_content_height(380)
-        self.sess_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.scrolled.add(self.sess_box)
-        # Back-compat alias (session box was the old single content box).
-        self.content = self.sess_box
-        panel.pack_start(self.scrolled, True, True, 0)
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.private_btn = Gtk.Button()
-        self.private_btn.connect("clicked", lambda _b: self._toggle_private())
-        footer.pack_start(self.private_btn, False, False, 0)
-        clear_btn = Gtk.Button(label="🗑 Clear session")
-        clear_btn.set_tooltip_text("Clear session history (pins kept)")
-        clear_btn.connect("clicked", lambda _b: self._clear_session())
-        footer.pack_start(clear_btn, False, False, 0)
-        panel.pack_start(footer, False, False, 0)
-
-        self.win.connect("key-press-event", self._on_key)
-        self.win.connect("delete-event", lambda _w, _e: self._close())
-        self._rebuild()
-
-    # ---------- data helpers ----------
-    def _is_private(self):
-        return os.path.exists(PRIVATE_FLAG)
-
-    def _toggle_private(self):
+def copy_data(entry, base_dir):
+    try:
+        mime, data = entry_data(entry, base_dir)
+    except Exception:
+        return
+    # Tell the recorder to ignore this copy (one-shot hash marker) so
+    # choosing an existing item doesn't re-add it as a new instance.
+    try:
         os.makedirs(SESS_DIR, exist_ok=True)
-        if self._is_private():
-            try:
-                os.unlink(PRIVATE_FLAG)
-            except OSError:
-                pass
-        else:
-            open(PRIVATE_FLAG, "w").close()
-        self._rebuild()
+        with open(os.path.join(SESS_DIR, "suppress"), "w") as f:
+            f.write(hashlib.md5(data).hexdigest())
+    except OSError:
+        pass
+    if mime == "text/plain":
+        subprocess.run(["wl-copy"], input=data)
+    else:
+        subprocess.run(["wl-copy", "--type", mime], input=data)
 
-    def _delete_session_entry(self, entry, base_dir):
-        """Delete one session entry (by content hash) under the recorder lock."""
-        h = entry_hash(entry, base_dir)
-        os.makedirs(SESS_DIR, exist_ok=True)
-        lock_fd = os.open(os.path.join(SESS_DIR, "session.lock"),
-                          os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            rows = load_session()
-            gone = [r for r in rows if r.get("hash") == h]
-            rows = [r for r in rows if r.get("hash") != h]
-            tmp = SESS_FILE + ".tmp"
-            with open(tmp, "w") as f:
-                for r in rows:
-                    f.write(json.dumps(r) + "\n")
-            os.replace(tmp, SESS_FILE)
-            for r in gone:
-                if r.get("file"):
-                    try:
-                        os.unlink(os.path.join(SESS_IMGS, r["file"]))
-                    except OSError:
-                        pass
-        finally:
-            os.close(lock_fd)
-        self._rebuild()
 
-    def _clear_session(self):
-        os.makedirs(SESS_DIR, exist_ok=True)
-        lock_fd = os.open(os.path.join(SESS_DIR, "session.lock"),
-                          os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            try:
-                os.unlink(SESS_FILE)
-            except OSError:
-                pass
-            if os.path.isdir(SESS_IMGS):
-                for fn in os.listdir(SESS_IMGS):
-                    try:
-                        os.unlink(os.path.join(SESS_IMGS, fn))
-                    except OSError:
-                        pass
-        finally:
-            os.close(lock_fd)
-        self._rebuild()
+def _session_lock():
+    os.makedirs(SESS_DIR, exist_ok=True)
+    return os.open(os.path.join(SESS_DIR, "session.lock"),
+                   os.O_CREAT | os.O_RDWR, 0o600)
 
-    def _pin_from(self, entry, base_dir):
-        h = entry_hash(entry, base_dir)
-        if h and any(p.get("hash") == h for p in self.pins):
-            return
-        if entry.get("kind") == "text":
-            self.pins.append({"kind": "text", "text": entry.get("text", ""), "hash": h})
-        else:
-            src = os.path.join(base_dir, entry.get("file", ""))
-            ext = "gif" if entry.get("kind") == "gif" else "png"
-            dst_name = f"{h}.{ext}"
-            shutil.copy2(src, os.path.join(PIN_IMGS, dst_name))
-            self.pins.append({"kind": entry["kind"], "file": dst_name, "hash": h})
-        save_pins(self.pins)
-        self._enforce_pin_cap()
 
-    def _enforce_pin_cap(self):
-        """Pins cache cap: 50 MB total (pins.json + pin images), enforced
-        oldest-first so the newest pin is never evicted (the old GNOME
-        cache-overflow wipe bug). Separate store from the session cache."""
-
-        def total_size():
-            t = 0
-            if os.path.exists(PIN_FILE):
-                t += os.path.getsize(PIN_FILE)
-            if os.path.isdir(PIN_IMGS):
-                for fn in os.listdir(PIN_IMGS):
-                    try:
-                        t += os.path.getsize(os.path.join(PIN_IMGS, fn))
-                    except OSError:
-                        pass
-            return t
-
-        evicted = 0
-        while len(self.pins) > 1 and total_size() > 50 * 1024 * 1024:
-            old = self.pins.pop(0)
-            if old.get("file"):
+def delete_session_entry(entry):
+    """Delete one session entry (by content hash) under the recorder lock."""
+    h = entry_hash(entry, SESS_IMGS)
+    lock_fd = _session_lock()
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        rows = load_session()
+        gone = [r for r in rows if r.get("hash") == h]
+        rows = [r for r in rows if r.get("hash") != h]
+        tmp = SESS_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+        os.replace(tmp, SESS_FILE)
+        for r in gone:
+            if r.get("file"):
                 try:
-                    os.unlink(os.path.join(PIN_IMGS, old["file"]))
+                    os.unlink(os.path.join(SESS_IMGS, r["file"]))
                 except OSError:
                     pass
-            evicted += 1
-        if evicted:
-            save_pins(self.pins)
-            subprocess.run(["notify-send", "Clipboard pins",
-                            f"50 MB pin cache full — {evicted} oldest pin(s) evicted"])
+    finally:
+        os.close(lock_fd)
 
-    def _unpin(self, index):
-        pin = self.pins.pop(index)
-        if pin.get("file"):
-            try:
-                os.unlink(os.path.join(PIN_IMGS, pin["file"]))
-            except OSError:
-                pass
-        save_pins(self.pins)
-        self._rebuild()
 
-    def _copy_data(self, entry, base_dir):
+def clear_session():
+    lock_fd = _session_lock()
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            mime, data = entry_data(entry, base_dir)
-        except Exception:
-            return
-        # Tell the recorder to ignore this copy (one-shot hash marker) so
-        # choosing an existing item doesn't re-add it as a new instance.
-        try:
-            os.makedirs(SESS_DIR, exist_ok=True)
-            with open(os.path.join(SESS_DIR, "suppress"), "w") as f:
-                f.write(hashlib.md5(data).hexdigest())
+            os.unlink(SESS_FILE)
         except OSError:
             pass
-        if mime == "text/plain":
-            subprocess.run(["wl-copy"], input=data)
-        else:
-            subprocess.run(["wl-copy", "--type", mime], input=data)
+        if os.path.isdir(SESS_IMGS):
+            for fn in os.listdir(SESS_IMGS):
+                try:
+                    os.unlink(os.path.join(SESS_IMGS, fn))
+                except OSError:
+                    pass
+    finally:
+        os.close(lock_fd)
 
-    def _copy_entry(self, entry, base_dir):
-        self._copy_data(entry, base_dir)
-        self._close()
 
-    def _on_row_activate(self, entry, base_dir):
-        # Row click = copy to clipboard (all kinds); full-size preview is
-        # the 🔍 button on image rows.
-        self._copy_entry(entry, base_dir)
+def enforce_pin_cap(pins):
+    """Pins cache cap: 50 MB total (pins.json + pin images), enforced
+    oldest-first so the newest pin is never evicted."""
 
-    def _on_radio(self, btn, entry, base_dir):
-        if getattr(self, "_building", False):
-            return
-        if btn.get_active():
-            self._copy_entry(entry, base_dir)
+    def total_size():
+        t = 0
+        if os.path.exists(PIN_FILE):
+            t += os.path.getsize(PIN_FILE)
+        if os.path.isdir(PIN_IMGS):
+            for fn in os.listdir(PIN_IMGS):
+                try:
+                    t += os.path.getsize(os.path.join(PIN_IMGS, fn))
+                except OSError:
+                    pass
+        return t
 
-    def _clipboard_hash(self):
+    evicted = 0
+    while len(pins) > 1 and total_size() > 50 * 1024 * 1024:
+        old = pins.pop(0)
+        if old.get("file"):
+            try:
+                os.unlink(os.path.join(PIN_IMGS, old["file"]))
+            except OSError:
+                pass
+        evicted += 1
+    if evicted:
+        save_pins(pins)
+        subprocess.run(["notify-send", "Clipboard pins",
+                        "{} oldest pin(s) evicted (50 MB pin cache full)".format(evicted)])
+
+
+def pin_from(pins, entry, base_dir):
+    h = entry_hash(entry, base_dir)
+    if h and any(p.get("hash") == h for p in pins):
+        return
+    if entry.get("kind") == "text":
+        pins.append({"kind": "text", "text": entry.get("text", ""), "hash": h})
+    else:
+        src = os.path.join(base_dir, entry.get("file", ""))
+        ext = "gif" if entry.get("kind") == "gif" else "png"
+        dst_name = "{}.{}".format(h, ext)
+        shutil.copy2(src, os.path.join(PIN_IMGS, dst_name))
+        pins.append({"kind": entry["kind"], "file": dst_name, "hash": h})
+    save_pins(pins)
+    enforce_pin_cap(pins)
+
+
+def unpin(pins, index):
+    pin = pins.pop(index)
+    if pin.get("file"):
         try:
-            r = subprocess.run(["wl-paste", "--list-types"],
-                               capture_output=True, timeout=2)
-            types = r.stdout.decode(errors="ignore").splitlines() if r else []
-            for mime in ("image/gif", "image/png", "text/plain"):
-                if mime in types:
-                    r = subprocess.run(["wl-paste", "--type", mime],
-                                       capture_output=True, timeout=2)
-                    if r.returncode == 0 and r.stdout:
-                        return hashlib.md5(r.stdout).hexdigest()
-        except Exception:
+            os.unlink(os.path.join(PIN_IMGS, pin["file"]))
+        except OSError:
             pass
+    save_pins(pins)
+
+
+def is_private():
+    return os.path.exists(PRIVATE_FLAG)
+
+
+def toggle_private():
+    os.makedirs(SESS_DIR, exist_ok=True)
+    if is_private():
+        try:
+            os.unlink(PRIVATE_FLAG)
+        except OSError:
+            pass
+    else:
+        open(PRIVATE_FLAG, "w").close()
+
+
+# ---------------- raw Wayland layer-shell panel ----------------
+# No Gtk at all: two zwlr_layer_surface_v1 surfaces (fullscreen
+# click-catcher below, the panel on top-right) rendered with Cairo
+# into wl_shm buffers. Colours are the pywal palette inlined, same
+# as the old Gtk CSS, so theming never depends on a Gtk theme.
+
+import ctypes
+import select
+import time
+
+import cairo
+
+_wl = ctypes.CDLL("libwayland-client.so.0")
+_wl_cursor = ctypes.CDLL("libwayland-cursor.so.0")
+_libc = ctypes.CDLL("libc.so.6", use_errno=True)
+
+# --- wayland signatures -------------------------------------------------
+_wl.wl_display_connect.restype = ctypes.c_void_p
+_wl.wl_display_connect.argtypes = [ctypes.c_char_p]
+_wl.wl_display_get_fd.restype = ctypes.c_int
+_wl.wl_display_get_fd.argtypes = [ctypes.c_void_p]
+_wl.wl_display_prepare_read.restype = ctypes.c_int
+_wl.wl_display_prepare_read.argtypes = [ctypes.c_void_p]
+_wl.wl_display_read_events.restype = ctypes.c_int
+_wl.wl_display_read_events.argtypes = [ctypes.c_void_p]
+_wl.wl_display_dispatch_pending.restype = ctypes.c_int
+_wl.wl_display_dispatch_pending.argtypes = [ctypes.c_void_p]
+_wl.wl_display_flush.restype = ctypes.c_int
+_wl.wl_display_flush.argtypes = [ctypes.c_void_p]
+_wl.wl_display_roundtrip.restype = ctypes.c_int
+_wl.wl_display_roundtrip.argtypes = [ctypes.c_void_p]
+_wl.wl_proxy_marshal.restype = ctypes.c_void_p
+_wl.wl_proxy_add_listener.restype = ctypes.c_int
+_wl.wl_proxy_add_listener.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                      ctypes.c_void_p]
+_wl_cursor.wl_cursor_theme_load.restype = ctypes.c_void_p
+_wl_cursor.wl_cursor_theme_load.argtypes = [ctypes.c_char_p, ctypes.c_int,
+                                            ctypes.c_void_p]
+_wl_cursor.wl_cursor_theme_get_cursor.restype = ctypes.c_void_p
+_wl_cursor.wl_cursor_theme_get_cursor.argtypes = [ctypes.c_void_p,
+                                                  ctypes.c_char_p]
+_wl_cursor.wl_cursor_image_get_buffer.restype = ctypes.c_void_p
+_wl_cursor.wl_cursor_image_get_buffer.argtypes = [ctypes.c_void_p]
+# wl_cursor_get_image / wl_cursor_image_get_hotspot_{x,y} are header
+# inlines over these structs (wayland-cursor.h):
+#   wl_cursor { uint image_count; wl_cursor_image **images; const char *name }
+#   wl_cursor_image { u32 w,h,stride,delay; i32 hot_x,hot_y; wl_buffer *buffer }
+
+
+def _cursor_image(cursor, index=0):
+    images = ctypes.cast(cursor + ctypes.sizeof(ctypes.c_void_p),
+                         ctypes.POINTER(ctypes.c_void_p)).contents.value
+    return ctypes.cast(images + index * ctypes.sizeof(ctypes.c_void_p),
+                         ctypes.POINTER(ctypes.c_void_p)).contents.value
+
+
+def _cursor_hotspot(image):
+    # wl_cursor_image layout (libwayland-cursor):
+    #   u32 width, height, stride, delay; i32 hotspot_x, hotspot_y;
+    #   wl_buffer *buffer   -- hotspot is at offset 16, buffer at 24.
+    base = image + 16
+    return (ctypes.cast(base, ctypes.POINTER(ctypes.c_int)).contents.value,
+            ctypes.cast(base + 4, ctypes.POINTER(ctypes.c_int)).contents.value)
+
+
+def _iface_ptr(sym):
+    # Address of the interface struct exported by libwayland-client.
+    # (ctypes.cast(getattr(lib, sym), c_void_p) would give a function
+    # trampoline address -- wrong for data symbols.)
+    return ctypes.addressof(ctypes.c_void_p.in_dll(_wl, sym))
+
+
+class _WlMessage(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("signature", ctypes.c_char_p),
+                ("types", ctypes.POINTER(ctypes.c_void_p))]
+
+
+class _WlInterface(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("version", ctypes.c_int),
+                ("method_count", ctypes.c_int),
+                ("methods", ctypes.POINTER(_WlMessage)),
+                ("event_count", ctypes.c_int),
+                ("events", ctypes.POINTER(_WlMessage))]
+
+
+def _mk_interface(name, version, methods, events):
+    def build(specs):
+        arr = (_WlMessage * len(specs))()
+        types = []
+        keep = []
+        for i, (mname, sig, tys) in enumerate(specs):
+            tarr = (ctypes.c_void_p * max(1, len(tys)))()
+            for j, t in enumerate(tys):
+                tarr[j] = t or 0
+            types.append(tarr)               # keep alive
+            # c_char_p fields do NOT copy: keep the bytes objects alive
+            # (a dangling signature/name here segfaults libwayland).
+            nb, sb = mname.encode(), sig.encode()
+            keep += [nb, sb]
+            arr[i].name = nb
+            arr[i].signature = sb
+            arr[i].types = tarr
+        return arr, types + keep
+    marr, mtypes = build(methods)
+    earr, etypes = build(events)
+    nb = name.encode()                       # keep alive (see build())
+    iface = _WlInterface(nb, version, len(methods), marr,
+                      len(events), earr)
+    return iface, (marr, mtypes, earr, etypes, nb)
+
+
+_WL_SURFACE = _iface_ptr("wl_surface_interface")
+_WL_SEAT = _iface_ptr("wl_seat_interface")
+
+# zwlr_layer_surface_v1: set_size, set_anchor, set_exclusive_zone,
+#   set_margin, set_keyboard_interactivity, get_popup, ack_configure,
+#   destroy; events configure(serial,w,h), closed()
+_LSURF_IFACE, _LSURF_KEEP = _mk_interface(
+    "zwlr_layer_surface_v1", 5,
+    [("set_size", "uu", [0, 0]), ("set_anchor", "u", [0]),
+     ("set_exclusive_zone", "i", [0]),
+     ("set_margin", "iiii", [0, 0, 0, 0]),
+     ("set_keyboard_interactivity", "u", [0]),
+     ("get_popup", "on", [0, 0]),
+     ("ack_configure", "u", [0]), ("destroy", "", [])],
+    [("configure", "uuu", [0, 0, 0]), ("closed", "", [])])
+# zwlr_layer_shell_v1: get_layer_surface(id, output, layer, namespace);
+# types[0] = new-id interface, types[1] = output's interface.
+_LS_IFACE, _LS_KEEP = _mk_interface(
+    "zwlr_layer_shell_v1", 5,
+    # Scanner order: new_id ('n') goes LAST in the signature, so
+    # varargs are (surface, output, layer, namespace) as generated.
+    [("get_layer_surface", "no?ous",
+      [ctypes.addressof(_LSURF_IFACE), _WL_SURFACE,
+       _iface_ptr("wl_output_interface"), 0, 0]),
+     ("destroy", "", [])],
+    [])
+
+# wp_cursor_shape_device_v1 requests: destroy(0), set_shape(1).
+# (Order matters: sending set_shape as opcode 0 destroys the device.)
+# wp_cursor_shape_manager_v1: destroy(0), get_pointer(1), ...
+_CSDEV_IFACE, _CSDEV_KEEP = _mk_interface(
+    "wp_cursor_shape_device_v1", 1,
+    [("destroy", "", []), ("set_shape", "uu", [0, 0])], [])
+# Manager requests: destroy(0), get_pointer(1), get_tablet_tool_v2(2).
+_CSMGR_IFACE, _CSMGR_KEEP = _mk_interface(
+    "wp_cursor_shape_manager_v1", 1,
+    [("destroy", "", []),
+     ("get_pointer", "no",
+      [ctypes.addressof(_CSDEV_IFACE),
+       _iface_ptr("wl_pointer_interface")]),
+     ("get_tablet_tool_v2", "no",
+      [ctypes.addressof(_CSDEV_IFACE), 0])], [])
+SHAPE_DEFAULT, SHAPE_POINTER = 1, 4
+
+LAYER_TOP, LAYER_OVERLAY = 2, 3
+ANCHOR_TOP, ANCHOR_BOTTOM, ANCHOR_LEFT, ANCHOR_RIGHT = 1, 2, 4, 8
+KB_NONE, KB_EXCLUSIVE = 0, 2
+BTN_LEFT = 0x110
+
+
+def _marshal(proxy, opcode, *args):
+    fn = _wl.wl_proxy_marshal
+    fn.restype = ctypes.c_void_p
+    # Variadic: ctypes would truncate a bare int pointer to C int.
+    return fn(ctypes.c_void_p(proxy), opcode, *args)
+
+
+def _marshal_array_ctor(proxy, opcode, iface, args):
+    """wl_proxy_marshal_array_constructor: explicit wl_argument[]
+    (each slot is a union of pointer/int, 8 bytes here). Avoids
+    ctypes variadic new_id pitfalls entirely."""
+    fn = _wl.wl_proxy_marshal_array_constructor
+    fn.restype = ctypes.c_void_p
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+                   ctypes.c_void_p]
+    arr = (ctypes.c_void_p * 20)()
+    for i, a in enumerate(args):
+        arr[i] = a.value if isinstance(a, ctypes.c_void_p) else a
+    if isinstance(iface, int):
+        iface_arg = ctypes.c_void_p(iface)
+    else:
+        iface_arg = ctypes.byref(iface)
+    return fn(ctypes.c_void_p(proxy), opcode, arr, iface_arg)
+
+
+def _fixed(v):
+    return v / 256.0
+
+
+import mmap as _mmap
+
+
+
+def _dbg(*a):
+    if os.environ.get("QM_DEBUG"):
+        print("qm:", *a, file=sys.stderr, flush=True)
+
+
+# ---------------- Cairo panel apps ----------------
+
+def _prep_font(ctx, size, bold=False):
+    ctx.select_font_face("DejaVu Sans", cairo.FONT_SLANT_NORMAL,
+                         cairo.FONT_WEIGHT_BOLD if bold
+                         else cairo.FONT_WEIGHT_NORMAL)
+    ctx.set_font_size(size)
+
+
+def _ellipsize(ctx, s, maxw):
+    while s and ctx.text_extents(s).x_advance > maxw:
+        s = s[:-1]
+    return s.rstrip() + "…" if s else s
+
+
+def _rr(ctx, x, y, w, h, r):
+    ctx.new_path()
+    ctx.arc(x + w - r, y + r, r, -1.5708, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, 1.5708)
+    ctx.arc(x + r, y + h - r, r, 0.5 * 3.1416, 3.1416)
+    ctx.arc(x + r, y + r, r, 3.1416, 4.7124)
+    ctx.close_path()
+
+
+def _rgb(hexv):
+    h = hexv.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def load_image_surface(path, kind):
+    """Cairo surface for png (direct) or gif (first frame via ffmpeg,
+    cached in the runtime dir). None on any failure."""
+    src = path
+    if kind == "gif":
+        cache = os.path.join(RUN, "clipboard-widget-thumb-{}.png".format(
+            hashlib.md5(path.encode()).hexdigest()[:12]))
+        if not os.path.exists(cache):
+            try:
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error",
+                                "-i", path, "-frames:v", "1", cache],
+                               timeout=10, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        src = cache
+    try:
+        return cairo.ImageSurface.create_from_png(src)
+    except Exception:
         return None
 
-    def _open_preview(self, entry, base_dir):
-        path = os.path.join(base_dir, entry.get("file", ""))
-        self.win.destroy()  # panel closes; Gtk.main() keeps running
 
-        win = Gtk.Window()
-        GtkLayerShell.init_for_window(win)
-        GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
-        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
-                     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
-            GtkLayerShell.set_anchor(win, edge, True)
-        kb = getattr(GtkLayerShell.KeyboardMode, "EXCLUSIVE",
-                     GtkLayerShell.KeyboardMode.ON_DEMAND)
-        GtkLayerShell.set_keyboard_mode(win, kb)
+class ClipboardApp:
+    """Panel app for WaylandPanel: pins + session sections, pywal Cairo."""
 
-        css = Gtk.CssProvider()
-        css.load_from_data(_wal_sub("""
-          window { background-color: transparent; }
-          box.preview-frame { background-color: rgba(__wal_background_rgb__,0.96);
-                              border: 2px solid __wal_color1__; border-radius: 12px;
-                              padding: 10px; }
-          button { background-color: #1c1c1c; color: __wal_foreground__;
-                   border-radius: 8px; padding: 6px 12px; font-size: 13px; }
-          button:hover { background-color: __wal_color1__; color: #ffffff; }
-          label.info { color: __wal_color10__; font-size: 12px; }
-        """).encode())
-        win.get_style_context().add_provider(
-            css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    W = 460
+    PAD = 12
+    LABEL_H = 22
+    SEP_H = 12
+    FOOTER_H = 30
+    ROW_GAP = 4
+    BTN_W = {"view": 46, "pin": 62, "del": 30}
 
-        overlay = Gtk.Overlay()
-        bg = Gtk.EventBox()
-        bg.connect("button-press-event", lambda _e, _ev: self._close_preview())
-        overlay.add(bg)
+    def __init__(self):
+        self.buffers = []
+        self.closed = False
+        self.fullscreen = False
+        self.dirty = False
+        self.resize_requested = False
+        self.surf_w = self.W
+        self.surf_h = 400
+        self.ptr_x = self.ptr_y = 0
+        self.hover = None
+        self.pending_preview = None
+        self._thumbs = {}
+        self.pin_scroll = 0
+        self.sess_scroll = 0
+        self._layout()
 
-        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        frame.get_style_context().add_class("preview-frame")
-        frame.set_halign(Gtk.Align.CENTER)
-        frame.set_valign(Gtk.Align.CENTER)
-
-        dims = ""
-        try:
-            pb = GdkPixbuf.Pixbuf.new_from_file(path)
-            iw, ih = pb.get_width(), pb.get_height()
-            dims = f"{iw}×{ih}"
-            scale = min(1.0, 1400 / max(iw, 1), 820 / max(ih, 1))
-            tw, th = max(1, int(iw * scale)), max(1, int(ih * scale))
-            if entry.get("kind") == "gif":
-                anim = GdkPixbuf.PixbufAnimation.new_from_file(path)
-                try:
-                    anim = anim.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
-                except Exception:
-                    pass
-                img = Gtk.Image.new_from_animation(anim)
-            else:
-                img = Gtk.Image.new_from_pixbuf(
-                    pb.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR))
-        except Exception:
-            img = Gtk.Image.new_from_file(path)
-        frame.pack_start(img, False, False, 0)
-        img.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        img.connect("button-press-event",
-                    lambda _w, _e: (self._copy_data(entry, base_dir),
-                                    self._close_preview()))
-
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        info = Gtk.Label(label=f"{entry.get('kind', '').upper()} {dims}")
-        info.get_style_context().add_class("info")
-        bar.pack_start(info, False, False, 0)
-        copy_btn = Gtk.Button(label="📋 Copy")
-        copy_btn.connect("clicked",
-                         lambda _b: (self._copy_data(entry, base_dir),
-                                     self._close_preview()))
-        bar.pack_start(copy_btn, False, False, 0)
-        self._preview_pin_btn = Gtk.Button()
-        self._preview_pin_btn.connect(
-            "clicked",
-            lambda _b: self._preview_toggle_pin(entry, base_dir))
-        bar.pack_start(self._preview_pin_btn, False, False, 0)
-        close_btn = Gtk.Button(label="✖ Close")
-        close_btn.connect("clicked", lambda _b: self._close_preview())
-        bar.pack_start(close_btn, False, False, 0)
-        for w in (copy_btn, self._preview_pin_btn, close_btn):
-            w.set_can_focus(False)
-        frame.pack_start(bar, False, False, 0)
-        overlay.add_overlay(frame)
-        win.add(overlay)
-        win.connect("key-press-event",
-                    lambda _w, e: self._close_preview()
-                    if e.keyval == Gdk.KEY_Escape else None)
-        self._preview_win = win
-        self._preview_closed = False
-        self._preview_update_pin_btn(entry, base_dir)
-        win.show_all()
-
-    def _preview_update_pin_btn(self, entry, base_dir):
-        h = entry_hash(entry, base_dir)
-        pinned = any(p.get("hash") == h for p in self.pins)
-        self._preview_pin_btn.set_label("📌 Pinned" if pinned else "📍 Pin")
-
-    def _preview_toggle_pin(self, entry, base_dir):
-        # Like _unpin but without rebuilding the (destroyed) panel.
-        h = entry_hash(entry, base_dir)
-        for i, p in enumerate(self.pins):
-            if p.get("hash") == h:
-                pin = self.pins.pop(i)
-                if pin.get("file"):
-                    try:
-                        os.unlink(os.path.join(PIN_IMGS, pin["file"]))
-                    except OSError:
-                        pass
-                save_pins(self.pins)
+    # ---------- data / layout ----------
+    def _rebuild_data(self):
+        self.pins = load_pins()
+        self.current_hash = clipboard_hash()
+        pinned = {p.get("hash") for p in self.pins}
+        session = []
+        for entry in reversed(load_session()):
+            if entry_hash(entry, SESS_IMGS) in pinned:
+                continue
+            session.append(entry)
+            if len(session) >= 30:
                 break
-        else:
-            self._pin_from(entry, base_dir)
-        self._preview_update_pin_btn(entry, base_dir)
+        self.session = session
 
-    def _close_preview(self):
-        if getattr(self, "_preview_closed", True):
-            return
-        self._preview_closed = True
-        try:
-            self._preview_win.destroy()
-        except Exception:
-            pass
-        Gtk.main_quit()
+    def _row_h(self, entry):
+        return 54 if entry.get("kind") in ("png", "gif") else 26
 
-    def _close(self):
-        try:
-            self.catch_win.destroy()
-        except Exception:
-            pass
-        self.win.destroy()
-        Gtk.main_quit()
+    def _content_h(self, entries):
+        if not entries:
+            return 22
+        return sum(self._row_h(e) for e in entries) + \
+            self.ROW_GAP * (len(entries) - 1)
 
-    def _on_key(self, _w, event):
-        if event.keyval == Gdk.KEY_Escape:
-            self._close()
-        return True
+    def _layout(self):
+        self._rebuild_data()
+        os.makedirs(SESS_IMGS, exist_ok=True)
+        os.makedirs(PIN_IMGS, exist_ok=True)
+        y = self.PAD
+        self.pins_label_rect = (self.PAD, y, self.W - 2 * self.PAD, self.LABEL_H)
+        y += self.LABEL_H
+        pins_content = self._content_h(self.pins)
+        self.pins_view_h = min(max(pins_content, 22), 240)
+        self.pins_rect = (self.PAD, y, self.W - 2 * self.PAD, self.pins_view_h)
+        y += self.pins_view_h + self.SEP_H
+        self.sess_label_rect = (self.PAD, y, self.W - 2 * self.PAD, self.LABEL_H)
+        y += self.LABEL_H
+        sess_content = self._content_h(self.session)
+        self.sess_view_h = min(max(sess_content, 54), 380) if self.session \
+            else 22
+        self.sess_rect = (self.PAD, y, self.W - 2 * self.PAD, self.sess_view_h)
+        y += self.sess_view_h + 8
+        bw = (self.W - 2 * self.PAD - 8) // 2
+        self.footer = {
+            "private": (self.PAD, y, bw, self.FOOTER_H),
+            "clear": (self.PAD + bw + 8, y, bw, self.FOOTER_H),
+        }
+        y += self.FOOTER_H + self.PAD
+        self.pin_scroll = min(self.pin_scroll,
+                              max(0, pins_content - self.pins_view_h))
+        self.sess_scroll = min(self.sess_scroll,
+                               max(0, sess_content - self.sess_view_h))
+        self._pins_content_h = pins_content
+        self._sess_content_h = sess_content
+        if y != self.surf_h:
+            self.surf_h = y
+            self.resize_requested = True
 
-    def _draw_panel_bg(self, widget, cr):
-        alloc = widget.get_allocation()
-        x, y, w, h = 1, 1, alloc.width - 2, alloc.height - 2
-        r = 12
-        cr.move_to(x + r, y)
-        cr.line_to(x + w - r, y)
-        cr.arc(x + w - r, y + r, r, -1.5708, 0)
-        cr.line_to(x + w, y + h - r)
-        cr.arc(x + w - r, y + h - r, r, 0, 1.5708)
-        cr.line_to(x + r, y + h)
-        cr.arc(x + r, y + h - r, r, 1.5708, 3.1416)
-        cr.line_to(x, y + r)
-        cr.arc(x + r, y + r, r, 3.1416, 4.7124)
-        cr.close_path()
-        cr.set_source_rgba(16 / 255, 16 / 255, 16 / 255, 1.0)
-        cr.fill_preserve()
-        cr.set_source_rgb(167 / 255, 74 / 255, 90 / 255)
-        cr.set_line_width(2)
-        cr.stroke()
+    def _thumb(self, entry, base_dir):
+        path = os.path.join(base_dir, entry.get("file", ""))
+        if path not in self._thumbs:
+            self._thumbs[path] = load_image_surface(path, entry.get("kind"))
+        return self._thumbs[path]
+
+    # ---------- hit testing ----------
+    def _row_rects(self, entries, base_dir, section, view_rect, scroll):
+        """Yield (entry, main_rect, buttons{...}) in panel coords."""
+        x0, y0, vw, _vh = view_rect
+        reserve = 8 if self._content_h(entries) > _vh else 0
+        y = y0 - scroll
+        out = []
+        for idx, entry in enumerate(entries):
+            h = self._row_h(entry)
+            bx = x0 + vw - reserve
+            btns = {}
+            pin_label = None
+            pinned = any(p.get("hash") == entry_hash(entry, base_dir)
+                         for p in self.pins)
+            if section == "sess" and entry.get("kind") in ("png", "gif"):
+                bx -= self.BTN_W["view"] + 4
+                btns["view"] = (bx, y + (h - 24) // 2, self.BTN_W["view"], 24)
+                bx -= 4
+            bx -= self.BTN_W["pin"] + 4
+            pin_label = "Unpin" if (section == "pin" or pinned) else "Pin"
+            btns["pin"] = (bx, y + (h - 24) // 2, self.BTN_W["pin"], 24)
+            bx -= 4
+            bx -= self.BTN_W["del"]
+            btns["del"] = (bx, y + (h - 24) // 2, self.BTN_W["del"], 24)
+            main = (x0, y, bx - 8 - x0, h)
+            out.append((idx, entry, main, btns, pin_label))
+            y += h + self.ROW_GAP
+        return out
+
+    @staticmethod
+    def _in(rect, x, y):
+        rx, ry, rw, rh = rect
+        return rx <= x < rx + rw and ry <= y < ry + rh
+
+    def _hit(self, x, y):
+        for name, rect in self.footer.items():
+            if self._in(rect, x, y):
+                return ("footer", name)
+        for section, entries, base, vrect, scroll in (
+                ("pin", self.pins, PIN_IMGS, self.pins_rect, self.pin_scroll),
+                ("sess", self.session, SESS_IMGS, self.sess_rect, self.sess_scroll)):
+            if not self._in(vrect, x, y):
+                continue
+            for idx, entry, main, btns, _pl in self._row_rects(
+                    entries, base, section, vrect, scroll):
+                for bname, brect in btns.items():
+                    if self._in(brect, x, y):
+                        return ("rowbtn", section, idx, bname, entry, base)
+                if self._in(main, x, y):
+                    return ("row", section, idx, entry, base)
+            return ("viewport", section)
+        return None
+
+    # ---------- WaylandPanel callbacks ----------
+    def on_motion(self, x, y):
+        hit = self._hit(x, y)
+        key = hit[:3] if hit else None
+        if hit and hit[0] == "rowbtn":
+            key = hit[:4]
+        if key != self.hover:
+            self.hover = key
+            self.dirty = True
+        return key
+
+    def on_leave(self):
+        if self.hover is not None:
+            self.hover = None
+            self.dirty = True
+            return True
         return False
 
-    # ---------- rows ----------
-    def _make_row(self, entry, base_dir, pinned, pin_index=None):
-        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        ev = Gtk.EventBox()
-        ev.get_style_context().add_class("row")
+    def on_axis(self, value):
+        step = 36 if value > 0 else -36
+        if self._in(self.pins_rect, self.ptr_x, self.ptr_y):
+            new = max(0, min(self.pin_scroll + step,
+                             max(0, self._pins_content_h - self.pins_view_h)))
+            if new != self.pin_scroll:
+                self.pin_scroll = new
+                return True
+        elif self._in(self.sess_rect, self.ptr_x, self.ptr_y):
+            new = max(0, min(self.sess_scroll + step,
+                             max(0, self._sess_content_h - self.sess_view_h)))
+            if new != self.sess_scroll:
+                self.sess_scroll = new
+                return True
+        return False
 
-        if entry.get("kind") == "text":
-            text = " ".join(entry.get("text", "").split())
-            lbl = Gtk.Label(label=text[:120] + ("…" if len(text) > 120 else ""))
-            lbl.set_xalign(0)
-            lbl.set_line_wrap(True)
-            lbl.set_line_wrap_mode(Pango.WrapMode.CHAR)
-            lbl.set_max_width_chars(48)
-            lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            lbl.get_style_context().add_class("item")
-            row_box.pack_start(lbl, True, True, 0)
-        else:
-            path = os.path.join(base_dir, entry.get("file", ""))
-            pb, dims = thumb_pixbuf(path)
-            if pb is not None:
-                img = Gtk.Image.new_from_pixbuf(pb)
-                row_box.pack_start(img, False, False, 0)
-                dims_txt = f"{dims[0]}×{dims[1]}" if dims else ""
+    def on_button(self, x, y):
+        hit = self._hit(x, y)
+        _dbg('panel hit', hit[:4] if hit else None)
+        if not hit:
+            return False
+        if hit[0] == "footer":
+            if hit[1] == "private":
+                toggle_private()
             else:
-                dims_txt = ""
-            lbl = Gtk.Label(label=f"{entry.get('kind', 'image').upper()} {dims_txt}")
-            lbl.set_xalign(0)
-            lbl.get_style_context().add_class("item")
-            row_box.pack_start(lbl, True, True, 0)
+                clear_session()
+            self._layout()
+            return True
+        if hit[0] == "row":
+            _k, _sec, _idx, entry, base = hit
+            copy_data(entry, base)
+            self.closed = True
+            return True
+        if hit[0] == "rowbtn":
+            _k, section, idx, bname, entry, base = hit
+            if bname == "view":
+                self.pending_preview = (entry, base)
+                self.closed = True
+            elif bname == "pin":
+                if section == "pin":
+                    unpin(self.pins, idx)
+                elif any(p.get("hash") == entry_hash(entry, base)
+                         for p in self.pins):
+                    i = next(i for i, p in enumerate(self.pins)
+                             if p.get("hash") == entry_hash(entry, base))
+                    unpin(self.pins, i)
+                else:
+                    pin_from(self.pins, entry, base)
+                self._layout()
+            elif bname == "del":
+                if section == "pin":
+                    unpin(self.pins, idx)
+                else:
+                    delete_session_entry(entry)
+                self._layout()
+            return True
+        return False
 
-        ev.add(row_box)
-        ev.connect("button-press-event",
-                   lambda _e, _ev, en=entry, bd=base_dir: self._on_row_activate(en, bd))
+    def on_key(self, code, state):
+        if state != 1:
+            return False
+        if code == 1:  # Escape
+            self.closed = True
+            return False
+        if code == 109:  # PageDown
+            return self._scroll_sess(120)
+        if code == 104:  # PageUp
+            return self._scroll_sess(-120)
+        if code == 102:  # Home
+            if self.sess_scroll:
+                self.sess_scroll = 0
+                return True
+        if code == 107:  # End
+            return self._scroll_sess(10 ** 9)
+        return False
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        active = bool(getattr(self, "_current_hash", None)) and \
-            entry_hash(entry, base_dir) == self._current_hash
-        glyph = Gtk.Label(label="●" if active else "○")
-        glyph.get_style_context().add_class(
-            "radio-on" if active else "radio-off")
-        outer.pack_start(glyph, False, False, 0)
-        outer.pack_start(ev, True, True, 0)
-        if entry.get("kind") in ("png", "gif"):
-            prev_btn = Gtk.Button(label="🔍")
-            prev_btn.set_tooltip_text("Full-size preview")
-            prev_btn.set_can_focus(False)
-            prev_btn.connect(
-                "clicked",
-                lambda _b, en=entry, bd=base_dir: self._open_preview(en, bd))
-            outer.pack_start(prev_btn, False, False, 0)
-        is_pinned = pinned or any(
-            p.get("hash") == entry_hash(entry, base_dir) for p in self.pins)
-        pin_btn = Gtk.Button(label="📌" if is_pinned else "📍")
-        pin_btn.set_tooltip_text("Unpin" if is_pinned else "Pin (kept permanently)")
-        if is_pinned and pin_index is not None:
-            pin_btn.connect("clicked", lambda _b, i=pin_index: self._unpin(i))
-        elif not is_pinned:
-            pin_btn.connect(
-                "clicked",
-                lambda _b, en=entry, bd=base_dir: (self._pin_from(en, bd), self._rebuild()))
-        outer.pack_start(pin_btn, False, False, 0)
-        del_btn = Gtk.Button(label="✖")
-        del_btn.set_can_focus(False)
-        if pinned:
-            del_btn.set_tooltip_text("Remove pin")
-            del_btn.connect("clicked", lambda _b, i=pin_index: self._unpin(i))
-        else:
-            del_btn.set_tooltip_text("Delete this copy from history")
-            del_btn.connect(
-                "clicked",
-                lambda _b, en=entry, bd=base_dir: self._delete_session_entry(en, bd))
-        outer.pack_start(del_btn, False, False, 0)
-        return outer
+    def _scroll_sess(self, delta):
+        new = max(0, min(self.sess_scroll + delta,
+                         max(0, self._sess_content_h - self.sess_view_h)))
+        if new != self.sess_scroll:
+            self.sess_scroll = new
+            return True
+        return False
 
-    def _section_label(self, text):
-        lbl = Gtk.Label(label=text)
-        lbl.set_xalign(0)
-        lbl.get_style_context().add_class("section")
-        return lbl
+    # ---------- drawing ----------
+    def _text(self, ctx, s, x, y, size=12, color=FG, bold=False,
+              align="left", maxw=None):
+        _prep_font(ctx, size, bold)
+        if maxw:
+            s = _ellipsize(ctx, s, maxw)
+        ext = ctx.text_extents(s)
+        if align == "center":
+            x -= ext.x_advance / 2
+        elif align == "right":
+            x -= ext.x_advance
+        ctx.set_source_rgb(*_rgb(color))
+        ctx.move_to(x, y + ext.height / 2)
+        ctx.show_text(s)
+        return s
 
-    def _rebuild(self):
-        self._building = True
-        self._current_hash = self._clipboard_hash()
-        for box in (self.pins_box, self.sess_box):
-            for child in list(box.get_children()):
-                box.remove(child)
-        self.private_btn.set_label(
-            f"🕵 Private: {'ON' if self._is_private() else 'OFF'}")
-        self.pins_label.set_text(f"📌 Pinned ({len(self.pins)})")
+    def _scrollbar(self, ctx, rect, content_h, scroll):
+        _x, y, _w, vh = rect
+        if content_h <= vh:
+            return
+        th = max(24, int(vh * vh / content_h))
+        ty = y + int((vh - th) * scroll / max(1, content_h - vh))
+        ctx.set_source_rgb(*_rgb(C8))
+        _rr(ctx, rect[0] + rect[2] - 5, ty, 3, th, 1)
+        ctx.fill()
 
-        if self.pins:
-            for i, pin in enumerate(self.pins):
-                self.pins_box.pack_start(
-                    self._make_row(pin, PIN_IMGS, True, i), False, False, 0)
-        else:
-            lbl = Gtk.Label(label="No pins yet — press 📍 on any item")
-            lbl.set_xalign(0)
-            lbl.get_style_context().add_class("empty")
-            self.pins_box.pack_start(lbl, False, False, 0)
-        session = load_session()
-        pinned_hashes = {p.get("hash") for p in self.pins}
-        shown = 0
-        for entry in reversed(session):
-            if shown >= 30:
-                break
-            if entry_hash(entry, SESS_IMGS) in pinned_hashes:
+    def _draw_rows(self, ctx, section, entries, base, vrect, scroll):
+        hovered = self.hover
+        x0, y0, vw, vh = vrect
+        ctx.save()
+        ctx.rectangle(x0, y0, vw, vh)
+        ctx.clip()
+        for idx, entry, main, btns, pin_label in self._row_rects(
+                entries, base, section, vrect, scroll):
+            mx, my, mw, mh = main
+            if my + mh < y0 or my > y0 + vh:
                 continue
-            self.sess_box.pack_start(
-                self._make_row(entry, SESS_IMGS, False), False, False, 0)
-            shown += 1
-        if shown == 0:
-            lbl = Gtk.Label(label="No copies recorded this session"
-                            + (" (private mode on)" if self._is_private() else ""))
-            lbl.set_xalign(0)
-            lbl.get_style_context().add_class("empty")
-            self.sess_box.pack_start(lbl, False, False, 0)
-        self.pins_box.show_all()
-        self.sess_box.show_all()
-        self._building = False
+            key = ("row", section, idx)
+            if hovered == key or hovered == ("rowbtn", section, idx, "x") \
+                    or (hovered and hovered[:3] == key):
+                ctx.set_source_rgba(*_rgb(C1), 0.35)
+                _rr(ctx, mx, my, mw, mh, 6)
+                ctx.fill()
+            active = bool(self.current_hash) and \
+                entry_hash(entry, base) == self.current_hash
+            self._text(ctx, "●" if active else "○", x0 + 8,
+                       my + mh // 2, 11, C10 if active else C8)
+            tx = x0 + 26
+            if entry.get("kind") == "text":
+                text = " ".join(entry.get("text", "").split())
+                self._text(ctx, text[:160], tx, my + mh // 2, 12, FG,
+                           maxw=btns["del"][0] - tx - 8)
+            else:
+                surf = self._thumb(entry, base)
+                dims_txt = ""
+                if surf is not None:
+                    iw, ih = surf.get_width(), surf.get_height()
+                    dims_txt = "{}×{}".format(iw, ih)
+                    th = min(44, mh - 8)
+                    tw = max(8, int(iw * th / max(1, ih)))
+                    ctx.save()
+                    ctx.rectangle(tx, my + (mh - th) // 2, tw, th)
+                    ctx.clip()
+                    ctx.translate(tx, my + (mh - th) // 2)
+                    ctx.scale(tw / float(iw), th / float(ih))
+                    ctx.set_source_surface(surf, 0, 0)
+                    ctx.paint()
+                    ctx.restore()
+                    tx += tw + 8
+                self._text(ctx, dims_txt or entry.get("kind", "image").upper(),
+                    tx, my + mh // 2, 12, FG,
+                    maxw=btns["del"][0] - tx - 8)
+            for bname, brect in btns.items():
+                label = {"view": "View", "pin": pin_label,
+                         "del": "✖"}[bname]
+                hov = hovered == ("rowbtn", section, idx, bname)
+                if hov:
+                    ctx.set_source_rgb(*_rgb(C1))
+                    _rr(ctx, *brect, 6)
+                    ctx.fill()
+                    tcol = WHITE
+                else:
+                    ctx.set_line_width(1)
+                    ctx.set_source_rgb(*_rgb(C8))
+                    _rr(ctx, *brect, 6)
+                    ctx.stroke()
+                    tcol = FG
+                self._text(ctx, label, brect[0] + brect[2] // 2,
+                           brect[1] + brect[3] // 2, 11, tcol,
+                           bold=hov, align="center")
+        ctx.restore()
+        self._scrollbar(ctx, vrect, self._pins_content_h
+                        if section == "pin" else self._sess_content_h,
+                        scroll)
 
+    def _draw_footer_btn(self, ctx, rect, label):
+        x, y, w, h = rect
+        hov = self.hover == ("footer", "private" if label.startswith("Private") else "clear")
+        if hov:
+            ctx.set_source_rgb(*_rgb(C1))
+            _rr(ctx, x, y, w, h, 6)
+            ctx.fill()
+            tcol = WHITE
+        else:
+            ctx.set_line_width(1)
+            ctx.set_source_rgb(*_rgb(C8))
+            _rr(ctx, x, y, w, h, 6)
+            ctx.stroke()
+            tcol = FG
+        self._text(ctx, label, x + w // 2, y + h // 2, 12, tcol,
+                   bold=hov, align="center")
+
+    def draw(self, w, h):
+        data = bytearray(w * h * 4)
+        surf = cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32,
+                                                  w, h, w * 4)
+        ctx = cairo.Context(surf)
+        _rr(ctx, 1, 1, w - 2, h - 2, 12)
+        ctx.set_source_rgba(*rgb_tuple("background"), 0.97)
+        ctx.fill_preserve()
+        ctx.set_line_width(2)
+        ctx.set_source_rgb(*_rgb(C1))
+        ctx.stroke()
+        self._text(ctx, "Pinned ({})".format(len(self.pins)),
+                   self.PAD, self.pins_label_rect[1] + self.LABEL_H // 2,
+                   12, C10, bold=True)
+        if self.pins:
+            self._draw_rows(ctx, "pin", self.pins, PIN_IMGS,
+                            self.pins_rect, self.pin_scroll)
+        else:
+            self._text(ctx, "No pins yet — press Pin on any item",
+                       self.PAD, self.pins_rect[1] + 11, 12, C8)
+        sep_y = self.pins_rect[1] + self.pins_rect[3] + self.SEP_H // 2
+        ctx.set_line_width(2)
+        ctx.set_source_rgb(*_rgb(C10))
+        ctx.move_to(self.PAD, sep_y)
+        ctx.line_to(w - self.PAD, sep_y)
+        ctx.stroke()
+        self._text(ctx, "This session", self.PAD,
+                   self.sess_label_rect[1] + self.LABEL_H // 2,
+                   12, C10, bold=True)
+        if self.session:
+            self._draw_rows(ctx, "sess", self.session, SESS_IMGS,
+                            self.sess_rect, self.sess_scroll)
+        else:
+            note = "No copies recorded this session" + \
+                (" (private mode on)" if is_private() else "")
+            self._text(ctx, note, self.PAD, self.sess_rect[1] + 11, 12, C8)
+        self._draw_footer_btn(
+            ctx, self.footer["private"],
+            "Private: {}".format("ON" if is_private() else "OFF"))
+        self._draw_footer_btn(ctx, self.footer["clear"], "Clear session")
+        surf.flush()
+        surf.finish()
+        return data
+
+
+class PreviewApp:
+    """Fullscreen image preview (View button / --preview-test)."""
+
+    W = 460
+
+    def __init__(self, entry, base_dir, pins):
+        self.buffers = []
+        self.closed = False
+        self.fullscreen = True
+        self.dirty = False
+        self.resize_requested = False
+        self.surf_w = 1280
+        self.surf_h = 800
+        self.ptr_x = self.ptr_y = 0
+        self.hover = None
+        self.entry = entry
+        self.base_dir = base_dir
+        self.pins = pins
+        path = os.path.join(base_dir, entry.get("file", ""))
+        self.surf = load_image_surface(path, entry.get("kind"))
+        self._hits = {}
+        self._img_rect = None
+
+    # callbacks
+    def on_motion(self, x, y):
+        hit = None
+        for name, rect in self._hits.items():
+            rx, ry, rw, rh = rect
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                hit = name
+                break
+        if hit != self.hover:
+            self.hover = hit
+            self.dirty = True
+        return hit
+
+    def on_leave(self):
+        if self.hover is not None:
+            self.hover = None
+            self.dirty = True
+            return True
+        return False
+
+    def on_axis(self, value):
+        return False
+
+    def on_key(self, code, state):
+        if state == 1 and code == 1:  # Escape
+            self.closed = True
+        return False
+
+    def _pinned(self):
+        return any(p.get("hash") == entry_hash(self.entry, self.base_dir)
+                   for p in self.pins)
+
+    def on_button(self, x, y):
+        for name, rect in self._hits.items():
+            rx, ry, rw, rh = rect
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                if name == "copy":
+                    copy_data(self.entry, self.base_dir)
+                    self.closed = True
+                elif name == "pin":
+                    if self._pinned():
+                        i = next(i for i, p in enumerate(self.pins)
+                                 if p.get("hash") ==
+                                 entry_hash(self.entry, self.base_dir))
+                        unpin(self.pins, i)
+                    else:
+                        pin_from(self.pins, self.entry, self.base_dir)
+                    self.dirty = True
+                else:  # close
+                    self.closed = True
+                return True
+        if self._img_rect:
+            rx, ry, rw, rh = self._img_rect
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                copy_data(self.entry, self.base_dir)
+        self.closed = True
+        return True
+
+    def _text(self, ctx, s, x, y, size=12, color=FG, bold=False,
+              align="left"):
+        _prep_font(ctx, size, bold)
+        ext = ctx.text_extents(s)
+        if align == "center":
+            x -= ext.x_advance / 2
+        elif align == "right":
+            x -= ext.x_advance
+        ctx.set_source_rgb(*_rgb(color))
+        ctx.move_to(x, y + ext.height / 2)
+        ctx.show_text(s)
+
+    def draw(self, w, h):
+        data = bytearray(w * h * 4)
+        surf = cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32,
+                                                  w, h, w * 4)
+        ctx = cairo.Context(surf)
+        ctx.set_source_rgba(0, 0, 0, 0.45)
+        ctx.rectangle(0, 0, w, h)
+        ctx.fill()
+        self._hits = {}
+        bar_h = 40
+        pad = 12
+        if self.surf is not None:
+            iw, ih = self.surf.get_width(), self.surf.get_height()
+            scale = min(1.0, 1400.0 / max(1, iw), 820.0 / max(1, ih),
+                        (w - 48) / float(max(1, iw)),
+                        (h - 48 - bar_h) / float(max(1, ih)))
+            tw, th = max(1, int(iw * scale)), max(1, int(ih * scale))
+        else:
+            tw, th, iw, ih = 320, 200, 0, 0
+        fw, fh = tw + 2 * pad, th + bar_h + 2 * pad
+        fx, fy = (w - fw) // 2, (h - fh) // 2
+        _rr(ctx, fx, fy, fw, fh, 12)
+        ctx.set_source_rgba(*rgb_tuple("background"), 0.96)
+        ctx.fill_preserve()
+        ctx.set_line_width(2)
+        ctx.set_source_rgb(*_rgb(C1))
+        ctx.stroke()
+        ix, iy = fx + pad, fy + pad
+        self._img_rect = (ix, iy, tw, th)
+        if self.surf is not None:
+            ctx.save()
+            ctx.rectangle(ix, iy, tw, th)
+            ctx.clip()
+            ctx.translate(ix, iy)
+            ctx.scale(tw / float(max(1, iw)), th / float(max(1, ih)))
+            ctx.set_source_surface(self.surf, 0, 0)
+            ctx.paint()
+            ctx.restore()
+        else:
+            self._text(ctx, "(preview unavailable)", ix + tw // 2,
+                       iy + th // 2, 13, C8, align="center")
+        by = iy + th + pad + bar_h // 2
+        _prep_font(ctx, 12)
+        info = "{} {}×{}".format(self.entry.get("kind", "").upper(), iw, ih) \
+            if self.surf is not None else self.entry.get("kind", "").upper()
+        self._text(ctx, info, fx + pad, by, 12, C10)
+        buttons = [("copy", "Copy"), 
+                   ("pin", "Pinned" if self._pinned() else "Pin"),
+                   ("close", "Close")]
+        bw = 118
+        bx = fx + fw - pad - bw * len(buttons) - 8 * (len(buttons) - 1)
+        for name, label in buttons:
+            rect = (bx, by - 16, bw, 32)
+            self._hits[name] = rect
+            hov = self.hover == name
+            if hov:
+                ctx.set_source_rgb(*_rgb(C1))
+                _rr(ctx, *rect, 8)
+                ctx.fill()
+                tcol = WHITE
+            else:
+                ctx.set_source_rgb(*_rgb("#1c1c1c"))
+                _rr(ctx, *rect, 8)
+                ctx.fill()
+                tcol = FG
+            self._text(ctx, label, bx + bw // 2, by, 13, tcol,
+                       bold=hov, align="center")
+            bx += bw + 8
+        surf.flush()
+        surf.finish()
+        return data
+
+
+class WaylandPanel:
+    """Wayland plumbing: registry, two layer surfaces, input, loop."""
+
+    def __init__(self, app):
+        self.app = app
+        self.display = _wl.wl_display_connect(None)
+        if not self.display:
+            raise RuntimeError("cannot connect to Wayland display")
+        self.compositor = None
+        self.shm = None
+        self.seat = None
+        self.layer_shell = None
+        self.output = None
+        self.pointer = None
+        self.keyboard = None
+        self.cursor_img = None
+        self.cursor_buf = None
+        self.cursor_shape_mgr = None
+        self.cursor_device = None
+        self._ptr_serial = 0
+        self._cur_shape = None
+        self.cursor_hot = (0, 0)
+        self._ptr_surface = None
+        self._keep = []
+        self.fd = _wl.wl_display_get_fd(self.display)
+        self._registry()
+
+    # -- setup --
+    def _registry(self):
+        _dbg("registry start")
+        # wl_display_get_registry is a header inline: opcode 1 on the
+        # display proxy creating a wl_registry.
+        _fn = _wl.wl_proxy_marshal_constructor
+        _fn.restype = ctypes.c_void_p
+        reg = _fn(ctypes.c_void_p(self.display), 1,
+                  ctypes.c_void_p(_iface_ptr("wl_registry_interface")))
+        GB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint)
+        GC = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint)
+
+        def global_(data, registry, name, interface, version):
+            iface_s = interface.decode() if interface else ""
+            want = None
+            _dbg("global", name, iface_s, version)
+            if iface_s == "wl_compositor":
+                want = (_iface_ptr("wl_compositor_interface"), 4)
+            elif iface_s == "wl_shm":
+                want = (_iface_ptr("wl_shm_interface"), 1)
+            elif iface_s == "wl_seat":
+                want = (_iface_ptr("wl_seat_interface"), 5)
+            elif iface_s == "wl_output":
+                want = (_iface_ptr("wl_output_interface"), 4)
+            elif iface_s == "wp_cursor_shape_manager_v1":
+                want = (ctypes.addressof(_CSMGR_IFACE), 1)
+            elif iface_s == "zwlr_layer_shell_v1":
+                want = (ctypes.byref(_LS_IFACE), 5)
+                want = (ctypes.addressof(_LS_IFACE), 5)
+            if want is None:
+                return
+            # wl_registry_bind is a header inline (opcode 0):
+            # marshal_constructor(registry, 0, iface, name, iface_name,
+            # version). iface struct's first field is its name.
+            _fn = _wl.wl_proxy_marshal_constructor
+            _fn.restype = ctypes.c_void_p
+            ptr = _fn(ctypes.c_void_p(registry), 0, ctypes.c_void_p(want[0]),
+                      ctypes.c_uint(name),
+                      ctypes.c_char_p(interface),
+                      ctypes.c_uint(min(version, want[1])))
+            _dbg("global", name, iface_s, version)
+            if iface_s == "wl_compositor":
+                self.compositor = ptr
+            elif iface_s == "wl_shm":
+                self.shm = ptr
+            elif iface_s == "wl_seat":
+                self.seat = ptr
+            elif iface_s == "wl_output":
+                if not getattr(self, "output", None):
+                    self.output = ptr
+            elif iface_s == "wp_cursor_shape_manager_v1":
+                self.cursor_shape_mgr = ptr
+            elif iface_s == "zwlr_layer_shell_v1":
+                self.layer_shell = ptr
+
+        self._reg_global = GB(global_)
+        self._reg_remove = GC(lambda *a: None)
+        lst = (ctypes.c_void_p * 2)()
+        lst[0] = ctypes.cast(self._reg_global, ctypes.c_void_p).value
+        lst[1] = ctypes.cast(self._reg_remove, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(reg, lst, None)
+        _wl.wl_display_roundtrip(self.display)
+        _dbg("registry done", bool(self.compositor), bool(self.shm), bool(self.seat), bool(self.layer_shell))
+        if not (self.compositor and self.shm and self.layer_shell):
+            raise RuntimeError("missing wl_compositor/wl_shm/layer-shell")
+        _dbg("load cursor")
+        self._load_cursor()
+        _dbg("cursor done", self.cursor_buf)
+        _dbg("make surfaces")
+        self._make_surfaces()
+        _dbg("surfaces done")
+        if self.seat:
+            _dbg("bind seat")
+            self._bind_seat()
+            _dbg("seat done", self.pointer, self.keyboard)
+
+    def _load_cursor(self):
+        try:
+            # NOTE: load with "default"/24: specifying the session
+            # theme+size here made libwayland-cursor create a pool
+            # the server rejects (invalid create_pool size), which
+            # poisons the display. This path is only a fallback --
+            # cursor-shape (compositor-rendered) is primary.
+            theme = _wl_cursor.wl_cursor_theme_load(b"default", 24,
+                                                    self.shm)
+            cur = _wl_cursor.wl_cursor_theme_get_cursor(theme, b"left_ptr")
+            if cur:
+                img = _cursor_image(cur, 0)
+                self.cursor_img = img
+                self.cursor_buf = _wl_cursor.wl_cursor_image_get_buffer(img)
+                self.cursor_hot = _cursor_hotspot(img)
+                self.cursor_size = (
+                    ctypes.cast(img, ctypes.POINTER(ctypes.c_uint32))
+                    .contents.value,
+                    ctypes.cast(img + 4, ctypes.POINTER(ctypes.c_uint32))
+                    .contents.value)
+                # set_cursor takes a wl_surface, not the buffer:
+                # create a dedicated cursor surface for the image.
+                # NOTE: do not attach/commit it here -- a standalone
+                # wl_surface commit gets discarded by the compositor
+                # (no role), leaving the surface buffer-less when
+                # set_cursor is called later. _set_cursor() attaches
+                # + commits at pointer-enter time instead.
+                self.cursor_surf = _marshal_array_ctor(
+                    self.compositor, 0,
+                    _iface_ptr("wl_surface_interface"), [0])
+        except Exception:
+            self.cursor_buf = None
+
+    def _new_surface(self, name, configure_cb):
+        # wl_compositor.create_surface (opcode 0, sig "n"): array
+        # constructor with a single placeholder slot for the new id.
+        return _marshal_array_ctor(
+            self.compositor, 0, _iface_ptr("wl_surface_interface"), [0])
+
+    def _make_layer(self, surface, layer, namespace, anchors, margins,
+                    kb_mode, w, h, configure):
+        ls = _marshal_array_ctor(
+            self.layer_shell, 0, _LSURF_IFACE,
+            [0, surface, 0, layer,
+             ctypes.cast(ctypes.c_char_p(namespace),
+                         ctypes.c_void_p).value, 0])
+        # listeners (configure, closed)
+        Cfg = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
+        Cls = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+
+        def on_configure(data, proxy, serial, width, height):
+            _dbg("configure", namespace, serial, width, height)
+            configure(serial, width, height)
+
+        def on_closed(data, proxy):
+            self.app.closed = True
+
+        self._cfg = Cfg(on_configure)
+        self._cls = Cls(on_closed)
+        lst = (ctypes.c_void_p * 2)()
+        lst[0] = ctypes.cast(self._cfg, ctypes.c_void_p).value
+        lst[1] = ctypes.cast(self._cls, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(ls, lst, None)
+        _marshal(ls, 1, ctypes.c_uint(anchors))                 # set_anchor
+        _marshal(ls, 3, ctypes.c_int(margins[0]), ctypes.c_int(margins[1]),
+                 ctypes.c_int(margins[2]), ctypes.c_int(margins[3]))
+        _marshal(ls, 4, ctypes.c_uint(kb_mode))  # keyboard_interactivity
+        _marshal(ls, 0, ctypes.c_uint(w), ctypes.c_uint(h))     # set_size
+        return ls
+
+    def _set_input_region(self, surface, w, h):
+        """wl_surface input region: defaults to EMPTY, so layer
+        surfaces get no pointer events until this is set."""
+        region = _marshal_array_ctor(
+            self.compositor, 1, _iface_ptr("wl_region_interface"), [0])
+        if not region:
+            return
+        _marshal(region, 1, ctypes.c_int(0), ctypes.c_int(0),
+                 ctypes.c_int(w), ctypes.c_int(h))       # wl_region.add=1
+        _dbg('set_input_region', hex(surface or 0), w, h, 'region', hex(region or 0))
+        _marshal(surface, 5, ctypes.c_void_p(region))    # set_input_region
+        _marshal(region, 0)                              # region.destroy
+
+    def _catch_configure(self, serial, w, h):
+        _marshal(self.catch_ls, 6, ctypes.c_uint(serial))
+        if w and h and not getattr(self, "_catch_region_set", False):
+            self._catch_region_set = True
+            self._set_input_region(self.catch_surf, w, h)
+        # A layer surface with no buffer is never mapped (no input):
+        # give the catcher a 1x1 transparent buffer so it receives
+        # pointer events over the whole output.
+        if not getattr(self, "_catch_buf", None):
+            bw, bh = (w or 1), (h or 1)
+            fd = os.memfd_create("clipboard-widget-catch", 0)
+            os.ftruncate(fd, bw * bh * 4)
+            pool = _marshal_array_ctor(
+                self.shm, 0, _iface_ptr("wl_shm_pool_interface"),
+                [0, fd, bw * bh * 4])
+            self._catch_buf = _marshal_array_ctor(
+                pool, 0, _iface_ptr("wl_buffer_interface"),
+                [0, 0, bw, bh, bw * 4, 0])
+            self._catch_fd = fd
+        _marshal(self.catch_surf, 1, ctypes.c_void_p(self._catch_buf),
+                 ctypes.c_int(0), ctypes.c_int(0))   # attach
+        _marshal(self.catch_surf, 6)                  # commit
+
+    def _make_surfaces(self):
+        app = self.app
+        if getattr(app, "fullscreen", False):
+            # Preview mode: single fullscreen surface (image viewer),
+            # no click-catcher below it.
+            self.catch_surf = None
+            self.catch_ls = None
+            self.panel_surf = self._new_surface(b"panel", None)
+            self.panel_ls = self._make_layer(
+                self.panel_surf, LAYER_OVERLAY, b"clipboard-preview",
+                ANCHOR_TOP | ANCHOR_BOTTOM | ANCHOR_LEFT | ANCHOR_RIGHT,
+                (0, 0, 0, 0), KB_EXCLUSIVE, 0, 0,
+                lambda serial, w, h: self._on_configure(serial, w, h))
+            _marshal(self.panel_surf, 6)
+            _wl.wl_display_flush(self.display)
+            return
+        # click-catcher first (below), fullscreen, no keyboard
+        self.catch_surf = self._new_surface(b"catch", None)
+        self.catch_ls = self._make_layer(
+            self.catch_surf, LAYER_OVERLAY, b"clipboard-widget-catch",
+            ANCHOR_TOP | ANCHOR_BOTTOM | ANCHOR_LEFT | ANCHOR_RIGHT,
+            (0, 0, 0, 0), KB_NONE, 0, 0,
+            lambda serial, w, h: self._catch_configure(serial, w, h))
+        # panel
+        self.panel_surf = self._new_surface(b"panel", None)
+        self.panel_ls = self._make_layer(
+            self.panel_surf, LAYER_OVERLAY, b"clipboard-widget",
+            ANCHOR_TOP | ANCHOR_RIGHT, (38, 8, 0, 0), KB_EXCLUSIVE,
+            self.app.W, self.app.surf_h,
+            lambda serial, w, h: self._on_configure(serial, w, h))
+        self._set_input_region(self.panel_surf, self.app.W,
+                               self.app.surf_h)
+        _marshal(self.panel_surf, 6)
+        _marshal(self.catch_surf, 6)
+        _wl.wl_display_flush(self.display)
+
+    def _bind_seat(self):
+        # wl_seat listener first: capabilities arrive after binding.
+        Cap = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_uint)
+        Name = Cap
+        self._seat_caps = [0]
+
+        def caps(data, proxy, capabilities):
+            self._seat_caps[0] = capabilities
+        self._seat_cap_cb = Cap(caps)
+        self._seat_name_cb = Name(lambda *a: None)
+        lst = (ctypes.c_void_p * 2)()
+        lst[0] = ctypes.cast(self._seat_cap_cb, ctypes.c_void_p).value
+        lst[1] = ctypes.cast(self._seat_name_cb, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(self.seat, lst, None)
+        _wl.wl_display_roundtrip(self.display)
+        PIFACE = _iface_ptr("wl_pointer_interface")
+        KIFACE = _iface_ptr("wl_keyboard_interface")
+
+        def ctor(proxy, opcode, iface):
+            fn = _wl.wl_proxy_marshal_constructor
+            fn.restype = ctypes.c_void_p
+            return fn(ctypes.c_void_p(proxy), opcode, ctypes.c_void_p(iface))
+
+        caps = self._seat_caps[0] or 3
+        if caps & 1:
+            self.pointer = ctor(self.seat, 0, PIFACE)
+            self._ptr_listeners()
+        if caps & 2:
+            self.keyboard = ctor(self.seat, 1, KIFACE)
+            self._kbd_listeners()
+        if caps & 1 and getattr(self, "cursor_shape_mgr", None):
+            try:
+                self.cursor_device = _marshal_array_ctor(
+                    self.cursor_shape_mgr, 1, _CSDEV_IFACE,
+                    [0, self.pointer])
+            except Exception:
+                self.cursor_device = None
+
+    # -- listeners --
+    def _set_shape(self, shape):
+        """Set cursor shape via wp_cursor_shape_device_v1 if bound
+        (compositor renders its own themed cursor); else fall back
+        to the wl_pointer.set_cursor surface path."""
+        self._cur_shape = shape
+        dev = getattr(self, "cursor_device", None)
+        if dev and self._ptr_serial:
+            _marshal(dev, 1, ctypes.c_uint(self._ptr_serial),
+                     ctypes.c_uint(shape))
+            return True
+        return False
+
+    def _set_cursor(self, serial):
+        self._ptr_serial = serial
+        if self._set_shape(SHAPE_DEFAULT):
+            return
+        surf = getattr(self, "cursor_surf", None)
+        if surf and self.cursor_buf:
+            w, h = getattr(self, "cursor_size", (24, 24))
+            _marshal(surf, 1, ctypes.c_void_p(self.cursor_buf),
+                     ctypes.c_int(0), ctypes.c_int(0))       # attach
+            _marshal(surf, 2, ctypes.c_int(0), ctypes.c_int(0),
+                     ctypes.c_int(w), ctypes.c_int(h))       # damage
+            _marshal(surf, 6)                                # commit
+            _marshal(self.pointer, 0, ctypes.c_uint(serial),
+                     ctypes.c_void_p(surf),
+                     ctypes.c_int(self.cursor_hot[0]),
+                     ctypes.c_int(self.cursor_hot[1]))
+
+    def _ptr_listeners(self):
+        E = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_void_p, ctypes.c_int,
+                             ctypes.c_int)
+        L = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint)
+        M = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_int, ctypes.c_int)
+        B = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                             ctypes.c_uint)
+        A = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_int, ctypes.c_int)
+        app = self.app
+
+        def enter(data, proxy, serial, surface, x, y):
+            self._ptr_surface = surface
+            app.ptr_x, app.ptr_y = _fixed(x), _fixed(y)
+            self._set_cursor(serial)
+
+        def motion(data, proxy, time_, x, y):
+            app.ptr_x, app.ptr_y = _fixed(x), _fixed(y)
+            hit = app.on_motion(app.ptr_x, app.ptr_y)
+            if hit != getattr(self, "_last_hit", None):
+                self._last_hit = hit
+                self._set_shape(SHAPE_POINTER if hit else SHAPE_DEFAULT)
+            if getattr(app, "dirty", False):
+                app.dirty = False
+                self._redraw_soft()
+
+        def button(data, proxy, serial, time_, btn, state):
+            self._ptr_serial = serial
+            _dbg('button', btn, state, 'x', app.ptr_x, 'y', app.ptr_y)
+            if btn != BTN_LEFT:
+                return
+            if getattr(self, "_ptr_surface", None) != self.panel_surf:
+                if state == 1:
+                    app.closed = True
+                return
+            if state == 0:
+                return
+            if app.on_button(app.ptr_x, app.ptr_y):
+                if not app.closed:
+                    self._redraw_soft()
+
+        def axis(data, proxy, time_, axis_, value):
+            _dbg('axis', axis_, value)
+            if axis_ != 0:
+                return
+            if app.on_axis(value) and not app.closed:
+                self._redraw_soft()
+
+        def leave(data, proxy, serial, surface):
+            if app.on_leave():
+                self._redraw_soft()
+
+        ev = [("enter", E, enter), ("leave", L, leave),
+              ("motion", M, motion), ("button", B, button),
+              ("axis", A, axis)]
+        lst = (ctypes.c_void_p * 9)()  # wl_pointer has 9 events
+        for i, (_n, ty, fn) in enumerate(ev):
+            cb = ty(fn)
+            setattr(self, "_ptr_cb%d" % i, cb)
+            lst[i] = ctypes.cast(cb, ctypes.c_void_p).value
+        V = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
+        F = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint)
+        VS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint, ctypes.c_int)
+        for j, (ty, nargs) in enumerate([(V, 5), (F, 3), (VS, 4), (V, 5)]):
+            cb = ty(lambda *a: None)
+            setattr(self, "_ptr_cb%d" % (5 + j), cb)
+            lst[5 + j] = ctypes.cast(cb, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(self.pointer, lst, None)
+
+    def _kbd_listeners(self):
+        K = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                             ctypes.c_uint)
+        self._kbd_cb = K(self._on_key_event)
+        E = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint)
+        self._kbd_enter = E(lambda *a: _dbg('kbd enter'))
+        L = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_uint, ctypes.c_uint)
+        self._kbd_leave = L(lambda *a: None)
+        KM = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.c_uint, ctypes.c_int, ctypes.c_uint)
+        self._kbd_keymap = KM(lambda *a: None)
+        # wl_keyboard has 6 events; libwayland aborts on NULL slots
+        # (modifiers / repeat_info arrive when keyboard focus is
+        # granted), so fill them with correctly-typed no-ops.
+        Mods = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.c_uint, ctypes.c_uint,
+                                ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
+        Rep = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_int, ctypes.c_int)
+        self._kbd_mods = Mods(lambda *a: None)
+        self._kbd_rep = Rep(lambda *a: None)
+        lst = (ctypes.c_void_p * 6)()
+        for i, cb in enumerate((self._kbd_keymap, self._kbd_enter,
+                                self._kbd_leave, self._kbd_cb,
+                                self._kbd_mods, self._kbd_rep)):
+            lst[i] = ctypes.cast(cb, ctypes.c_void_p).value
+        self._keep.append(lst)
+        _wl.wl_proxy_add_listener(self.keyboard, lst, None)
+
+    def _on_key_event(self, data, proxy, serial, time_, keycode, state):
+        app = self.app
+        if app.on_key(keycode, state) and not app.closed:
+            self._redraw_soft()
+
+    # -- drawing / buffers --
+    def _on_configure(self, serial, w, h):
+        _marshal(self.panel_ls, 6, ctypes.c_uint(serial))
+        if w:
+            self.app.surf_w = w
+        if getattr(self.app, "fullscreen", False):
+            if h:
+                self.app.surf_h = h
+            if w and h:
+                self._set_input_region(self.panel_surf, w, h)
+        self._redraw()
+
+    def _get_buffer(self, w, h):
+        for b in self.app.buffers:
+            if b.free:
+                return b
+        size = w * h * 4
+        fd = os.memfd_create("clipboard-widget", 0)
+        os.ftruncate(fd, size)
+        mm = _mmap.mmap(fd, size)
+        # wl_shm.create_pool sig "nii" / create_buffer sig "niiiiu":
+        # array-constructor args in signature order (new_id slot first,
+        # overwritten by libwayland with the allocated proxy).
+        pool_iface = _iface_ptr("wl_shm_pool_interface")
+        buf_iface = _iface_ptr("wl_buffer_interface")
+        pool = _marshal_array_ctor(self.shm, 0, pool_iface,
+                                   [0, fd, size])
+        buf = _marshal_array_ctor(pool, 0, buf_iface,
+                                  [0, 0, w, h, w * 4, 0])  # ARGB8888
+
+        class B:
+            pass
+        b = B()
+        b.pool, b.buf, b.mm, b.fd, b.free = pool, buf, mm, fd, False
+
+        def release(data, proxy):
+            b.free = True
+        Rel = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        b._rel = Rel(release)
+        lst = (ctypes.c_void_p * 1)()
+        lst[0] = ctypes.cast(b._rel, ctypes.c_void_p).value
+        _wl.wl_proxy_add_listener(buf, lst, None)
+        self._keep.append(lst)
+        self.app.buffers.append(b)
+        return b
+
+    def _redraw(self):
+        app = self.app
+        w, h = app.surf_w, app.surf_h
+        data = app.draw(w, h)
+        b = self._get_buffer(w, h)
+        b.mm[:] = data
+        b.free = False
+        _marshal(app_panel_surf(self), 1, ctypes.c_void_p(b.buf),
+                 ctypes.c_int(0), ctypes.c_int(0))          # attach
+        _marshal(app_panel_surf(self), 2, ctypes.c_int(0), ctypes.c_int(0),
+                 ctypes.c_int(w), ctypes.c_int(h))          # damage
+        _dbg("redraw", w, h, "bufs", len(app.buffers))
+        _marshal(app_panel_surf(self), 6)                    # commit
+        _wl.wl_display_flush(self.display)
+
+    def _redraw_soft(self):
+        self._redraw()
+
+    # -- main loop --
     def run(self):
-        self.catch_win.show_all()
-        self.win.show_all()
-        Gtk.main()
+        app = self.app
+        # No buffer before the first layer_surface.configure (protocol):
+        # _on_configure draws. The initial empty commit in
+        # _make_surfaces asks the compositor for that configure.
+        while not app.closed and not _TERM_REQUESTED:
+            if getattr(app, "resize_requested", False):
+                app.resize_requested = False
+                _marshal(self.panel_ls, 0, ctypes.c_uint(app.W),
+                         ctypes.c_uint(app.surf_h))   # set_size
+                self._set_input_region(self.panel_surf, app.W, app.surf_h)
+                _wl.wl_display_flush(self.display)
+            rc = _wl.wl_display_prepare_read(self.display)
+            if rc != 0:
+                _wl.wl_display_dispatch_pending(self.display)
+                continue
+            try:
+                r, _w, _x = select.select([self.fd], [], [], 0.03)
+                if r:
+                    _wl.wl_display_read_events(self.display)
+                else:
+                    _wl.wl_display_cancel_read(self.display)
+            except Exception:
+                break
+            _wl.wl_display_dispatch_pending(self.display)
+            _wl.wl_display_flush(self.display)
+
+    def close(self):
+        try:
+            _marshal(self.panel_ls, 7)
+            if getattr(self, "catch_ls", None):
+                _marshal(self.catch_ls, 7)
+            _wl.wl_display_flush(self.display)
+            _wl.wl_display_roundtrip(self.display)
+        except Exception:
+            pass
+
+
+def app_panel_surf(q):
+    return q.panel_surf
+
+
+_wl.wl_display_cancel_read.restype = ctypes.c_int
+_wl.wl_display_cancel_read.argtypes = [ctypes.c_void_p]
+
+
+def run_app(app):
+    q = WaylandPanel(app)
+    try:
+        q.run()
+    finally:
+        q.close()
+    return app
 
 
 def main():
-    lock_fd = acquire_or_toggle()
+    lock_fd = acquire_or_toggle()  # noqa: F841 (held for process life)
+    kill_peer_panel()
+
+    def _term(_signum, _frame):
+        # No exceptions in signal handlers (ctypes swallows them);
+        # the run loop polls this flag every iteration (<=30 ms).
+        _TERM_REQUESTED.append(True)
+    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)
     try:
         if "--preview-test" in sys.argv:
-            w = Widget()
-            w.win.destroy()
-            candidates = [(p, PIN_IMGS) for p in w.pins if p.get("kind") != "text"]
+            pins = load_pins()
+            candidates = [(p, PIN_IMGS) for p in pins if p.get("kind") != "text"]
             candidates += [(s, SESS_IMGS) for s in reversed(load_session())
                            if s.get("kind") != "text"]
             if candidates:
                 entry, base = candidates[0]
-                w._open_preview(entry, base)
-                Gtk.main()
-            return 0
-        Widget().run()
+                run_app(PreviewApp(entry, base, pins))
+            return
+        app = ClipboardApp()
+        run_app(app)
+        if app.pending_preview:
+            entry, base = app.pending_preview
+            run_app(PreviewApp(entry, base, app.pins))
     finally:
         try:
             if int(open(PID_PATH).read().strip()) == os.getpid():
@@ -735,8 +1708,7 @@ def main():
         except Exception:
             pass
         os.close(lock_fd)
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

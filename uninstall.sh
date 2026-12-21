@@ -74,7 +74,7 @@ fi
 for c in waybar mako swayidle swaybg wlsunset; do
   run pkill -x "$c"
 done
-for s in clipboard-add idle-watch hotcorner-pip hotcorner-windows \
+for s in clipboard-add battery-watch idle-watch hotcorner-pip hotcorner-windows \
          quick-menu pip-window screenshot-tool window-list mouse45; do
   run pkill -f "$HOME/.local/bin/$s"
 done
@@ -109,6 +109,7 @@ LINK_PATHS="
 .config/swaylock/config
 .local/share/xdg-desktop-portal/portals/wlr.portal
 .config/background
+.local/bin/battery-watch
 .local/bin/clipboard-add
 .local/bin/clipboard-topbar
 .local/bin/clipboard-widget
@@ -129,6 +130,7 @@ LINK_PATHS="
 .local/bin/screenshot
 .local/bin/screenshot-tool
 .local/bin/start-audio
+.local/bin/steam-suspend-guard
 .local/bin/tailscale-menu
 .local/bin/waybar-media
 .local/bin/waybar-tailscale

@@ -83,7 +83,7 @@ for p in \
   .config/gtk-3.0/settings.ini \
   .config/swaylock/config \
   .local/share/xdg-desktop-portal/portals/wlr.portal \
-  .config/background \
+  .local/bin/battery-watch \
   .local/bin/clipboard-add \
   .local/bin/clipboard-topbar \
   .local/bin/clipboard-widget \
@@ -104,6 +104,7 @@ for p in \
   .local/bin/screenshot \
   .local/bin/screenshot-tool \
   .local/bin/start-audio \
+  .local/bin/steam-suspend-guard \
   .local/bin/tailscale-menu \
   .local/bin/waybar-media \
   .local/bin/waybar-tailscale \
@@ -181,25 +182,43 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
-# pywal: regenerate theme outputs, then point the live configs straight
-# at the cache. Until/unless that succeeds, the repo copies linked
-# above are plain fallback files (mako config, fuzzel ini, labwc
-# theme, swaylock config, waybar colours) with no absolute paths, so
-# the session works on any username out of the box. Waybar's style.css
-# @imports colors-waybar.css — safe because the fallback file above is
-# always linked first; never delete it without a replacement in place.
-# Python widgets (quick-menu, screenshot-tool, clipboard-widget,
-# pip-window) read that same colours file via .local/bin/walpalette.py.
-if command -v wal >/dev/null 2>&1; then
-  # pywal currently ignores XDG_CACHE_HOME and always writes ~/.cache/wal;
-  # accept either location in case a version honours the XDG variable.
-  wal_cache=""
-  if wal -i "$REPO/wallpaper/fp21.png" -n -t -q; then
-    for d in "$HOME/.cache/wal" "${XDG_CACHE_HOME:-$HOME/.cache}/wal"; do
+# pywal: point the live configs at the rendered cache. PRESERVATION
+# RULE: if the user already has a wal cache (their wallpaper + colours)
+# keep it exactly as-is — never regenerate from the repo wallpaper over
+# it; likewise a real (non-symlink) ~/.config/background is the user's
+# wallpaper file and is never replaced (it becomes the wal source when
+# no cache exists yet). Only a fresh account (nothing present) gets the
+# repo FunkyPanda wallpaper + colours. Until/unless wal succeeds, the
+# repo copies linked above are plain fallback files (mako config,
+# fuzzel ini, labwc theme, swaylock config, waybar colours) with no
+# absolute paths, so the session works on any username out of the box.
+# Waybar's style.css @imports colors-waybar.css — safe because the
+# fallback file above is always linked first; never delete it without
+# a replacement in place. Python widgets (quick-menu, screenshot-tool,
+# clipboard-widget, pip-window) read that same colours file via
+# .local/bin/walpalette.py.
+user_bg=""
+if [ -f "$HOME/.config/background" ] && [ ! -L "$HOME/.config/background" ]; then
+  user_bg="$HOME/.config/background"
+fi
+# pywal currently ignores XDG_CACHE_HOME and always writes ~/.cache/wal;
+# accept either location in case a version honours the XDG variable.
+wal_cache=""
+for d in "$HOME/.cache/wal" "$XDG_CACHE_HOME/wal"; do
+  if [ -f "$d/mako.conf" ] && [ -f "$d/labwc-themerc" ]; then wal_cache="$d"; break; fi
+done
+if [ -n "$wal_cache" ]; then
+  echo "preserving existing pywal colours under $wal_cache (your wallpaper/colours stay as-is)"
+elif command -v wal >/dev/null 2>&1; then
+  wal_src="${user_bg:-$REPO/wallpaper/fp21.png}"
+  [ -z "$user_bg" ] && link_one .config/background
+  if wal -i "$wal_src" -n -t -q; then
+    for d in "$HOME/.cache/wal" "$XDG_CACHE_HOME/wal"; do
       if [ -f "$d/mako.conf" ]; then wal_cache="$d"; break; fi
     done
   fi
-  if [ -n "$wal_cache" ]; then
+fi
+if [ -n "$wal_cache" ]; then
     mkdir -p "$XDG_CONFIG_HOME/mako" "$XDG_CONFIG_HOME/fuzzel" "$XDG_CONFIG_HOME/waybar" \
              "$XDG_CONFIG_HOME/swaylock" \
              "$XDG_DATA_HOME/themes/FunkyPanda/labwc"
@@ -210,14 +229,17 @@ if command -v wal >/dev/null 2>&1; then
     ln -sfn "$wal_cache/colors-waybar.css" "$XDG_CONFIG_HOME/waybar/colors-waybar.css"
     [ -f "$wal_cache/swaylock.conf" ] && \
       ln -sfn "$wal_cache/swaylock.conf" "$XDG_CONFIG_HOME/swaylock/config"
+    # Background follows pywal's source image unless the user has a real
+    # wallpaper file of their own at ~/.config/background (kept as-is).
+    if [ -z "$user_bg" ] && [ -e "$wal_cache/wallpaper" ]; then
+      ln -sfn "$wal_cache/wallpaper" "$HOME/.config/background"
+    fi
     echo "pywal links recreated under $wal_cache"
-  else
-    echo "NOTE: wal failed or produced no mako.conf — keeping fallback configs."
-    echo "      Retry with: wal -i $REPO/wallpaper/fp21.png -n -t"
-  fi
 else
-  echo "NOTE: pywal not found — keeping fallback configs (install pywal, then run:"
-  echo "  wal -i $REPO/wallpaper/fp21.png -n -t   # and re-run install.sh)"
+  echo "NOTE: no wal cache and wal unavailable/failed — keeping fallback configs."
+  echo "      Your existing wallpaper (if any) is untouched; to generate colours:"
+  echo "  wal -i ~/.config/background -n -t   # then re-run install.sh"
+  [ -z "$user_bg" ] && link_one .config/background
 fi
 
 chmod +x "$REPO/.local/bin/"* 2>/dev/null || true

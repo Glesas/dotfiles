@@ -310,8 +310,10 @@ Components (all in `~/.local/bin/`):
   evicting favorites) is designed out. Seeded with the 1 rescued text
   favorite from the old GNOME cache (`~/clipboard-pins-export-*/` holds
   the original export: pins.txt + 25 cached PNGs, kept as files).
-- **`clipboard-widget`** — the panel GUI (Gtk3 layer-shell, top-right,
-  exclusive keyboard). Toggle semantics: launching while open closes it
+- **`clipboard-widget`** — the panel GUI (**raw Wayland + Cairo, no
+  Gtk** — rewritten from the Gtk3 version so colours come from pywal
+  via walpalette on any distro/theme; top-right, exclusive keyboard).
+  Toggle semantics: launching while open closes it
   (pidfile + flock in `$XDG_RUNTIME_DIR`). Layout: rows directly (no
   header/title/close/pinned labels), red separator line after pins,
   footer with **🕵 Private toggle** (flag file `…/private` — when it
@@ -456,9 +458,13 @@ Items: Audio settings (pavucontrol if installed), Mute/Unmute mic,
 `$TERMINAL`/ghostty for the connect password — the one place a list
 picker is used), Bluetooth on/off (rfkill), `Battery: N% ·
 Balanced 80%` charging-limit preset cycle via the sudo helper (§10),
-Phone (GSConnect if its .desktop file exists), Tailscale…, then
-Suspend / Logout (`labwc -e`) / Reboot / Shutdown. There is
+Phone (GSConnect if its .desktop file exists), Tailscale…, then the
+4-button power row: **Reload labwc** (`labwc -r` — re-reads config;
+replaced Suspend, which idle-timeout/logind still provides) /
+Logout (`labwc -e`) / Reboot / Shutdown. There is
 intentionally **no Lock item** in quick-menu (lock is idle/`Super+L`).
+Opening quick-menu closes the clipboard panel and vice versa
+(pidfile SIGTERM both ways — the two top-right panels never stack).
 Pure power menu (`power-menu`) remains on `Ctrl+Alt+Delete` and
 `XF86PowerOff`. Dry-run with `QUICK_MENU_DRY=1`.
 (Debug leftovers: `QM_DEBUG=1` logs configure/redraw/key events to
@@ -730,7 +736,17 @@ suspend at **900s on AC and battery alike** (changed 2026-12-17 from
 battery-only 900s / AC 1500s, at user request; previously the lock
 screen was swaylock's default white/gray — now themed dark panda-red
 via `~/.config/swaylock/config`, verified nested in gamescope).
-`before-sleep`+`lock` events also lock. Lid/power-button are elogind's
+`before-sleep`+`lock` events also lock. **Steam suspend guard**
+(`~/.local/bin/steam-suspend-guard`, wired into swayidle): Steam/
+steamwebhelper hang or restart-loop after suspend (GPU/watchdog
+timers expiring asleep gone context), so `before-sleep` SIGSTOPs the
+Steam tree and `after-resume` SIGCONTs it (the 900s-suspend `resume`
+hook is a fallback thaw); idempotent, no-op when Steam isn't running.
+**Low-battery notifications** (`~/.local/bin/battery-watch`,
+autostarted): polls BAT* sysfs every 30s while discharging and
+notify-sends (critical at 10%) at **20%, 15% and 10%**, once per
+threshold per discharge cycle (re-arms when charge climbs back above
+the threshold or AC returns). Lid/power-button are elogind's
 domain (`/etc/elogind/logind.conf` — power button was set to *nothing*
 in GNOME; verify `HandlePowerKey`/`HandleLidSwitch` there if they
 misbehave). Idle-brightness restore depends on `brightnessctl -s/-r`
@@ -791,7 +807,13 @@ configs are *symlinks* into that cache (`~/.config/fuzzel/fuzzel.ini`,
 `~/.local/share/themes/FunkyPanda/labwc/themerc`), labwc theme name
 `FunkyPanda` in rc.xml. (`install.sh` creates those symlinks only
 after a successful wal run; otherwise committed fallbacks — same
-values — are used. NOTE: every template must be linked into
+values — are used. **Preservation rule**: if a wal cache already
+exists (user's own wallpaper + colours), install.sh keeps it
+untouched instead of regenerating from the repo wallpaper, and a
+real (non-symlink) `~/.config/background` is treated as the user's
+wallpaper file — kept as-is and used as the wal source when no cache
+exists yet. Only a fresh account gets the repo FunkyPanda image.
+NOTE: every template must be linked into
 `~/.config/wal/templates/` or wal silently uses its *built-in*
 template of the same name; `install.sh` links all five.)
 

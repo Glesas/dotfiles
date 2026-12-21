@@ -101,6 +101,17 @@ def acquire_or_toggle():
     return fd
 
 
+def kill_peer_panel():
+    """Close the clipboard panel if open: quick-menu and clipboard are
+    both top-right panels and must never stack (UI-friendly exclusion).
+    clipboard-widget does the same to us on its startup."""
+    try:
+        pid = int(open(os.path.join(RUN, "clipboard-widget.pid")).read().strip())
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+
+
 # ---------------- state getters ----------------
 
 def get_brightness_pct():
@@ -252,7 +263,7 @@ def main_entries():
             battery_button_label(batpct, lim_start, lim_end)), "battery"),
         ("Phone (GSConnect)", "phone"),
         ("Tailscale…", "tailscale"),
-        ("Suspend", "suspend"),
+        ("Reload labwc", "reload"),
         ("Logout", "logout"),
         ("Reboot", "reboot"),
         ("Shutdown", "shutdown"),
@@ -573,7 +584,7 @@ class Panel:
         y += 10
         pw = (cw - 3 * self.GAP) // 4
         for i, (bid, label) in enumerate([
-                ("suspend", "Suspend"), ("logout", "Logout"),
+                ("reload", "Reload labwc"), ("logout", "Logout"),
                 ("reboot", "Reboot"), ("shutdown", "Shutdown")]):
             self.buttons.append(dict(
                 id=bid, label=label, action=bid,
@@ -1536,7 +1547,10 @@ def open_tailscale():
 
 
 POWER = {
-    "suspend": ["loginctl", "suspend"],
+    # Reload (reconfigure) instead of Suspend in the 4-button row:
+    # suspend is still available via loginctl / idle timeout, while
+    # re-reading the labwc config is the everyday need here.
+    "reload": ["labwc", "-r"],
     "logout": ["labwc", "-e"],
     "reboot": ["loginctl", "reboot"],
     "shutdown": ["loginctl", "poweroff"],
@@ -1551,6 +1565,7 @@ def main():
         dry_menu()
         return
     lock_fd = acquire_or_toggle()  # noqa: F841 (held for process life)
+    kill_peer_panel()
 
     def _term(_signum, _frame):
         # Do NOT raise here: if the signal lands inside a ctypes

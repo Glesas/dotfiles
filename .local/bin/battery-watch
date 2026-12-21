@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""battery-watch — low-battery notifications at 20% / 15% / 10%.
+
+Polls the first BAT* power supply every 30s (cheap sysfs reads) while
+discharging; notify-send (critical urgency at 10%) fires once per
+threshold per discharge cycle. A threshold re-arms when the charge
+climbs back above it (or AC returns), so the next discharge notifies
+again. Polling is deliberately boring: no upower/dbus dependency, and
+works while waybar's battery module is already showing the same state.
+
+Single instance via flock. BATTERY_WATCH_DEBUG=1 logs to stderr.
+BAT_CAPACITY_FILE / BAT_STATUS_FILE override the sysfs paths (tests).
+"""
+import fcntl
+import glob
+import os
+import subprocess
+import sys
+import time
+
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+LOCK_PATH = os.path.join(RUN, "battery-watch.lock")
+DEBUG = bool(os.environ.get("BATTERY_WATCH_DEBUG"))
+THRESHOLDS = (20, 15, 10)
+POLL_SECONDS = 30
+
+
+def log(*args):
+    if DEBUG:
+        print("battery-watch:", *args, file=sys.stderr, flush=True)
+
+
+def acquire_single():
+    os.makedirs(RUN, exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    return fd
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def battery_state():
+    """(capacity:int|None, status:str) from BAT0 (or first BAT*)."""
+    cap_file = os.environ.get("BAT_CAPACITY_FILE")
+    status_file = os.environ.get("BAT_STATUS_FILE")
+    if cap_file or status_file:
+        cap = _read(cap_file) if cap_file else ""
+        return (int(cap) if cap.isdigit() else None,
+                _read(status_file) if status_file else "")
+    for base in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        cap = _read(os.path.join(base, "capacity"))
+        if cap.isdigit():
+            return int(cap), _read(os.path.join(base, "status"))
+    return None, ""
+
+
+# Pure decision logic (unit-testable): given capacity/status and the
+# set of thresholds already notified this discharge, return
+# (notifications, new_notified_set). notifications are (pct, urgency).
+def decide(capacity, status, notified):
+    if capacity is None:
+        return [], set(notified)
+    if status != "Discharging":
+        return [], set()
+    out = []
+    new = set(notified)
+    for t in THRESHOLDS:
+        if capacity <= t:
+            if t not in new:
+                out.append((t, "critical" if t <= 10 else "normal"))
+                new.add(t)
+        elif t in new and capacity > t:
+            new.discard(t)  # re-arm when charge climbs back above t
+    return out, new
+
+
+def notify(pct, capacity, urgency):
+    if pct <= 10:
+        body = "{}% remaining — plug in AC now, suspend imminent.".format(capacity)
+    elif pct <= 15:
+        body = "{}% remaining — plug in AC soon.".format(capacity)
+    else:
+        body = "{}% remaining — consider plugging in AC.".format(capacity)
+    try:
+        subprocess.run(["notify-send", "-u", urgency,
+                        "Battery low: {}%".format(pct), body],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=5)
+    except Exception:
+        pass
+    log("notified {}% (at {}%, {})".format(pct, capacity, urgency))
+
+
+def main():
+    _lock_fd = acquire_single()  # noqa: F841 (held for process life)
+    notified = set()
+    while True:
+        capacity, status = battery_state()
+        notes, notified = decide(capacity, status, notified)
+        for pct, urgency in notes:
+            notify(pct, capacity, urgency)
+        time.sleep(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()

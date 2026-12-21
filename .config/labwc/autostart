@@ -28,9 +28,14 @@ command -v swayidle >/dev/null 2>&1 && swayidle -w \
   timeout 150 'brightnessctl -s set 1%' resume 'brightnessctl -r' \
   timeout 295 'wlopm --off eDP-1' resume 'wlopm --on eDP-1' \
   timeout 300 'swaylock -f' \
-  timeout 900 'loginctl suspend' \
-  before-sleep 'swaylock -f' \
+  timeout 900 'loginctl suspend' resume 'steam-suspend-guard cont' \
+  before-sleep 'steam-suspend-guard stop; swaylock -f' \
+  after-resume 'steam-suspend-guard cont' \
   lock 'swaylock -f' &
+
+# Low-battery notifications at 20% / 15% / 10% while discharging
+# (battery-watch polls sysfs every 30s; once per threshold per cycle).
+command -v battery-watch >/dev/null 2>&1 && ~/.local/bin/battery-watch &
 
 # Hot corner: CURSOR into the screen bottom-right corner creates a
 # WTMB-style PiP thumbnail (hotcorner-pip layer surface -> pip-toggle).
