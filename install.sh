@@ -13,6 +13,18 @@ XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 
+# Migrate pre-rename labwc clipboard state (clipboard-widget/ -> labwc-clipboard-widget/).
+# The labwc- prefix keeps our stores/binaries out of the GNOME Clipboard
+# Indicator extension's namespace (~/.cache/clipboard-indicator@tudmotu.com/);
+# only moved when the new dir does not exist yet, so re-runs are no-ops and
+# existing new-name state is never overwritten.
+for d in "$XDG_CACHE_HOME" "$XDG_DATA_HOME"; do
+  if [ -e "$d/clipboard-widget" ] && [ ! -e "$d/labwc-clipboard-widget" ]; then
+    mv "$d/clipboard-widget" "$d/labwc-clipboard-widget"
+    echo "migrated: $d/clipboard-widget -> $d/labwc-clipboard-widget"
+  fi
+done
+
 # Create every directory the session/scripts expect, up front, so a fresh
 # account works without waiting for each script's own lazy mkdir (and so
 # failures are obvious here instead of buried in a daemon log).
@@ -29,8 +41,8 @@ mkdir -p \
   "$XDG_CONFIG_HOME/swaylock" \
   "$XDG_DATA_HOME/themes/FunkyPanda/labwc" \
   "$XDG_DATA_HOME/xdg-desktop-portal/portals" \
-  "$XDG_DATA_HOME/clipboard-widget/images" \
-  "$XDG_CACHE_HOME/clipboard-widget/images" \
+  "$XDG_DATA_HOME/labwc-clipboard-widget/images" \
+  "$XDG_CACHE_HOME/labwc-clipboard-widget/images" \
   "$XDG_CACHE_HOME/pip-window" \
   "$XDG_CACHE_HOME/screenshot" \
   "$XDG_CACHE_HOME/wal" \
@@ -84,9 +96,9 @@ for p in \
   .config/swaylock/config \
   .local/share/xdg-desktop-portal/portals/wlr.portal \
   .local/bin/battery-watch \
-  .local/bin/clipboard-add \
-  .local/bin/clipboard-topbar \
-  .local/bin/clipboard-widget \
+  .local/bin/labwc-clipboard-add \
+  .local/bin/labwc-clipboard-topbar \
+  .local/bin/labwc-clipboard-widget \
   .local/bin/display-cycle \
   .local/bin/idle-watch \
   .local/bin/import-gnome-clip-pins.py \
@@ -98,6 +110,7 @@ for p in \
   .local/bin/pip-toggle \
   .local/bin/pip-window \
   .local/bin/pip-chooser \
+  .local/bin/power-action \
   .local/bin/power-menu \
   .local/bin/quick-menu \
   .local/bin/record-gif \
@@ -140,13 +153,13 @@ fi
 seed_empty() {
   [ -e "$1" ] || { : > "$1"; echo "seeded empty: $1"; }
 }
-seed_empty "$XDG_CACHE_HOME/clipboard-widget/session.jsonl"
-seed_empty "$XDG_CACHE_HOME/clipboard-widget/add-error.log"
+seed_empty "$XDG_CACHE_HOME/labwc-clipboard-widget/session.jsonl"
+seed_empty "$XDG_CACHE_HOME/labwc-clipboard-widget/add-error.log"
 seed_empty "$XDG_CACHE_HOME/pip-window/pip-toggle.log"
 seed_empty "$XDG_CACHE_HOME/screenshot/last-region"
-if [ ! -e "$XDG_DATA_HOME/clipboard-widget/pins.json" ]; then
-  printf '[]\n' > "$XDG_DATA_HOME/clipboard-widget/pins.json"
-  echo "seeded: $XDG_DATA_HOME/clipboard-widget/pins.json ([])"
+if [ ! -e "$XDG_DATA_HOME/labwc-clipboard-widget/pins.json" ]; then
+  printf '[]\n' > "$XDG_DATA_HOME/labwc-clipboard-widget/pins.json"
+  echo "seeded: $XDG_DATA_HOME/labwc-clipboard-widget/pins.json ([])"
 fi
 
 # Dependency check (report-only: distro package names differ — see
@@ -196,7 +209,7 @@ fi
 # Waybar's style.css @imports colors-waybar.css — safe because the
 # fallback file above is always linked first; never delete it without
 # a replacement in place. Python widgets (quick-menu, screenshot-tool,
-# clipboard-widget, pip-window) read that same colours file via
+# labwc-clipboard-widget, pip-window) read that same colours file via
 # .local/bin/walpalette.py.
 user_bg=""
 if [ -f "$HOME/.config/background" ] && [ ! -L "$HOME/.config/background" ]; then
@@ -259,8 +272,8 @@ clean-install checklist.
 
 First-session sanity checks (from a terminal in the labwc session):
   pgrep -a waybar                 # bar started by ~/.config/labwc/autostart
-  pgrep -af clipboard-add         # wl-paste --watch recorders running;
-                                  # clipboard-widget itself is an on-demand
+  pgrep -af labwc-clipboard-add         # wl-paste --watch recorders running;
+                                  # labwc-clipboard-widget itself is an on-demand
                                   # panel, NOT a daemon — this is the check
   notify-send test hi             # mako: should show ~5s, then expire
   ! grep -r '/home/<your-username>' ~/.config/labwc ~/.config/waybar

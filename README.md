@@ -93,7 +93,7 @@ fuzzel, mako and swaylock are symlinked straight at the rendered files
 in `~/.cache/wal/` (templates in `.config/wal/templates/`); both Waybar
 styles `@import` `colors-waybar.css` (safe: `install.sh` always links
 the committed fallback first); and quick-menu, screenshot-tool,
-clipboard-widget and pip-window read that same palette file at startup
+labwc-clipboard-widget and pip-window read that same palette file at startup
 via `.local/bin/walpalette.py`. Hate a generated value? Pin your own:
 edit a literal in a wal template and re-run wal, replace the
 `~/.config/waybar/colors-waybar.css` symlink with an edited copy
@@ -108,8 +108,8 @@ separately (the one script that optionally calls it,
 
 ## Deliberately NOT in this repo (secrets / personal state)
 
-- Clipboard stores: `~/.cache/clipboard-widget/` (session history) and
-  `~/.local/share/clipboard-widget/` (pins) — personal content, machine-local.
+- Clipboard stores: `~/.cache/labwc-clipboard-widget/` (session history) and
+  `~/.local/share/labwc-clipboard-widget/` (pins) — personal content, machine-local.
 - `~/labwc-backup-dconf-*.txt` — full GNOME dconf dump **with secrets**.
 - `~/clipboard-pins-export-*/` — exported clipboard contents.
 - `~/Projects/fp-trackpad-binds/` + `/etc/fp-fingerkeys.json` — fingerprint

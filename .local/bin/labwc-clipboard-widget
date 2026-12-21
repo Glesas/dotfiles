@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""clipboard-widget — GNOME Clipboard Indicator clone for labwc/Waybar,
+"""labwc-clipboard-widget — GNOME Clipboard Indicator clone for labwc/Waybar,
 drawn panel (top-right) with NO Gtk underneath: raw Wayland
 layer-shell + Cairo into wl_shm buffers, exactly like quick-menu, so
 it is coloured the labwc/pywal way on any distro/theme (walpalette.py)
@@ -14,9 +14,9 @@ on the clipboard. Esc / click-away / second launch closes (toggle).
 Launching closes quick-menu if open, and vice versa — the two
 top-right panels never stack.
 
-Pins persist in ~/.local/share/clipboard-widget/ (50 MB cap, oldest
+Pins persist in ~/.local/share/labwc-clipboard-widget/ (50 MB cap, oldest
 evicted first, newest never); session history in
-~/.cache/clipboard-widget/ (5 MB cap, pruned by clipboard-add).
+~/.cache/labwc-clipboard-widget/ (5 MB cap, pruned by labwc-clipboard-add).
 """
 import fcntl
 import glob
@@ -50,16 +50,16 @@ HOME = os.path.expanduser("~")
 RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 SESS_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME")
                         or os.path.join(HOME, ".cache"),
-                        "clipboard-widget")
+                        "labwc-clipboard-widget")
 SESS_FILE = os.path.join(SESS_DIR, "session.jsonl")
 SESS_IMGS = os.path.join(SESS_DIR, "images")
 PRIVATE_FLAG = os.path.join(SESS_DIR, "private")
 DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
-PIN_DIR = os.path.join(DATA, "clipboard-widget")
+PIN_DIR = os.path.join(DATA, "labwc-clipboard-widget")
 PIN_FILE = os.path.join(PIN_DIR, "pins.json")
 PIN_IMGS = os.path.join(PIN_DIR, "images")
-LOCK_PATH = os.path.join(RUN, "clipboard-widget.lock")
-PID_PATH = os.path.join(RUN, "clipboard-widget.pid")
+LOCK_PATH = os.path.join(RUN, "labwc-clipboard-widget.lock")
+PID_PATH = os.path.join(RUN, "labwc-clipboard-widget.pid")
 _TERM_REQUESTED = []
 
 
@@ -537,7 +537,7 @@ def load_image_surface(path, kind):
     cached in the runtime dir). None on any failure."""
     src = path
     if kind == "gif":
-        cache = os.path.join(RUN, "clipboard-widget-thumb-{}.png".format(
+        cache = os.path.join(RUN, "labwc-clipboard-widget-thumb-{}.png".format(
             hashlib.md5(path.encode()).hexdigest()[:12]))
         if not os.path.exists(cache):
             try:
@@ -1323,7 +1323,7 @@ class WaylandPanel:
         # pointer events over the whole output.
         if not getattr(self, "_catch_buf", None):
             bw, bh = (w or 1), (h or 1)
-            fd = os.memfd_create("clipboard-widget-catch", 0)
+            fd = os.memfd_create("labwc-clipboard-widget-catch", 0)
             os.ftruncate(fd, bw * bh * 4)
             pool = _marshal_array_ctor(
                 self.shm, 0, _iface_ptr("wl_shm_pool_interface"),
@@ -1355,14 +1355,14 @@ class WaylandPanel:
         # click-catcher first (below), fullscreen, no keyboard
         self.catch_surf = self._new_surface(b"catch", None)
         self.catch_ls = self._make_layer(
-            self.catch_surf, LAYER_OVERLAY, b"clipboard-widget-catch",
+            self.catch_surf, LAYER_OVERLAY, b"labwc-clipboard-widget-catch",
             ANCHOR_TOP | ANCHOR_BOTTOM | ANCHOR_LEFT | ANCHOR_RIGHT,
             (0, 0, 0, 0), KB_NONE, 0, 0,
             lambda serial, w, h: self._catch_configure(serial, w, h))
         # panel
         self.panel_surf = self._new_surface(b"panel", None)
         self.panel_ls = self._make_layer(
-            self.panel_surf, LAYER_OVERLAY, b"clipboard-widget",
+            self.panel_surf, LAYER_OVERLAY, b"labwc-clipboard-widget",
             ANCHOR_TOP | ANCHOR_RIGHT, (38, 8, 0, 0), KB_EXCLUSIVE,
             self.app.W, self.app.surf_h,
             lambda serial, w, h: self._on_configure(serial, w, h))
@@ -1573,7 +1573,7 @@ class WaylandPanel:
             if b.free:
                 return b
         size = w * h * 4
-        fd = os.memfd_create("clipboard-widget", 0)
+        fd = os.memfd_create("labwc-clipboard-widget", 0)
         os.ftruncate(fd, size)
         mm = _mmap.mmap(fd, size)
         # wl_shm.create_pool sig "nii" / create_buffer sig "niiiiu":

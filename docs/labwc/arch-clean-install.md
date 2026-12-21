@@ -40,7 +40,7 @@ Verify the names on your system before installing (repos change):
 | `kanshi` | `kanshi` | optional, unused by autostart on the author's setup |
 | `wlopm` (used in autostart swayidle) | **AUR** `wlopm` | optional; screen-off step only |
 
-Python deps for the GTK scripts (`pip-window`, `clipboard-widget`,
+Python deps for the GTK scripts (`pip-window`, `labwc-clipboard-widget`,
 `mouse45`, `launcher` helpers): `python-gobject`, `gtk3`,
 `gtk-layer-shell`, `gstreamer`, `gst-plugin-pipewire` (provides
 `pipewiresrc`), `python-evdev` (for `mouse45`). `quick-menu` is
@@ -71,8 +71,8 @@ git clone https://github.com/glesas/dotfiles ~/.dotfiles
 usermod -aG input,video,audio "$USER"   # gestures (uinput) + devices; re-login
 ```
 
-`install.sh` creates: `~/.cache/clipboard-widget/images`,
-`~/.local/share/clipboard-widget/images`, `~/.cache/pip-window/`,
+`install.sh` creates: `~/.cache/labwc-clipboard-widget/images`,
+`~/.local/share/labwc-clipboard-widget/images`, `~/.cache/pip-window/`,
 `~/Pictures/Screenshots`. No file in the repo hard-codes a username:
 `rc.xml`/Waybar/menu use bare command names (resolved via the
 `$HOME/.local/bin` entry that `environment` puts on `PATH`; labwc
@@ -116,18 +116,18 @@ linking — an existing `menu.xml` etc. is never silently destroyed.
 
 ## 5. Clipboard widget diagnostics
 
-`clipboard-widget` is an **on-demand panel**, not a daemon — `pgrep
-clipboard-widget` legitimately shows nothing most of the time. The
+`labwc-clipboard-widget` is an **on-demand panel**, not a daemon — `pgrep
+labwc-clipboard-widget` legitimately shows nothing most of the time. The
 always-running part is the recorder trio in autostart:
 
 ```sh
-pgrep -af clipboard-add        # expect 3 wl-paste --watch processes
-ls -l ~/.cache/clipboard-widget/   # session.jsonl should grow as you copy
-tail ~/.cache/clipboard-widget/add-error.log   # recorder errors, if any
+pgrep -af labwc-clipboard-add        # expect 3 wl-paste --watch processes
+ls -l ~/.cache/labwc-clipboard-widget/   # session.jsonl should grow as you copy
+tail ~/.cache/labwc-clipboard-widget/add-error.log   # recorder errors, if any
 ```
 
-Stores: session history `~/.cache/clipboard-widget/` (5 MB),
-pins `~/.local/share/clipboard-widget/` (50 MB) — both created by
+Stores: session history `~/.cache/labwc-clipboard-widget/` (5 MB),
+pins `~/.local/share/labwc-clipboard-widget/` (50 MB) — both created by
 `install.sh`/autostart and lazily by the scripts themselves.
 
 ## 6. PiP window & the webcam incident
@@ -238,7 +238,7 @@ sudo pacman -Syu && sudo pacman -S ffmpeg   # then re-try; see also
 - [ ] `install.sh` run; no missing-core warning (or understood)
 - [ ] labwc session selected at greeter → bar visible (`pgrep -a waybar`)
 - [ ] `notify-send test hi` expires in ~5 s (`makoctl reload` after tweaks)
-- [ ] copy something → `pgrep -af clipboard-add` shows watchers; history grows
+- [ ] copy something → `pgrep -af labwc-clipboard-add` shows watchers; history grows
 - [ ] `PIP_DEBUG=1 pip-toggle` → thumbnail, camera LED stays off, check log
 - [ ] Ctrl+Print GIF round-trip; on failure MP4 retained + log path shown
 - [ ] gestures (optional): AUR `libinput-gestures` + `input` group + re-login

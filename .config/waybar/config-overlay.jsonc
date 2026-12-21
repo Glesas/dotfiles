@@ -108,10 +108,10 @@
   },
 
   "custom/clipboard": {
-    "exec": "clipboard-topbar",
+    "exec": "labwc-clipboard-topbar",
     "interval": 5,
     "return-type": "json",
     "tooltip": true,
-    "on-click": "setsid clipboard-widget >/dev/null 2>&1 &"
+    "on-click": "setsid labwc-clipboard-widget >/dev/null 2>&1 &"
   }
 }

@@ -74,11 +74,11 @@ fi
 for c in waybar mako swayidle swaybg wlsunset; do
   run pkill -x "$c"
 done
-for s in clipboard-add battery-watch idle-watch hotcorner-pip hotcorner-windows \
+for s in labwc-clipboard-add clipboard-add battery-watch idle-watch hotcorner-pip hotcorner-windows \
          quick-menu pip-window screenshot-tool window-list mouse45; do
   run pkill -f "$HOME/.local/bin/$s"
 done
-# clipboard recorder children (wl-paste --watch clipboard-add ...) die with
+# clipboard recorder children (wl-paste --watch labwc-clipboard-add ...) die with
 # kill above via their parent shell line; make sure none linger:
 run pkill -f "wl-paste --watch"
 echo "stopped labwc session processes (if any)"
@@ -110,6 +110,9 @@ LINK_PATHS="
 .local/share/xdg-desktop-portal/portals/wlr.portal
 .config/background
 .local/bin/battery-watch
+.local/bin/labwc-clipboard-add
+.local/bin/labwc-clipboard-topbar
+.local/bin/labwc-clipboard-widget
 .local/bin/clipboard-add
 .local/bin/clipboard-topbar
 .local/bin/clipboard-widget
@@ -124,6 +127,7 @@ LINK_PATHS="
 .local/bin/pip-toggle
 .local/bin/pip-window
 .local/bin/pip-chooser
+.local/bin/power-action
 .local/bin/power-menu
 .local/bin/quick-menu
 .local/bin/record-gif
@@ -173,7 +177,9 @@ done
 
 # --- 3. State/data: empty seeds by default, everything with --purge-data -----
 if [ "$PURGE" = 1 ]; then
-  run rm -rf "$XDG_CACHE_HOME/clipboard-widget" \
+  run rm -rf "$XDG_CACHE_HOME/labwc-clipboard-widget" \
+             "$XDG_DATA_HOME/labwc-clipboard-widget" \
+             "$XDG_CACHE_HOME/clipboard-widget" \
              "$XDG_DATA_HOME/clipboard-widget" \
              "$XDG_CACHE_HOME/pip-window" \
              "$XDG_CACHE_HOME/screenshot" \
@@ -185,20 +191,26 @@ if [ "$PURGE" = 1 ]; then
 else
   # Remove exactly the seed files install.sh creates, only while still
   # in their seeded state (empty, or pins.json == "[]").
-  for f in "$XDG_CACHE_HOME/clipboard-widget/session.jsonl" \
+  for f in "$XDG_CACHE_HOME/labwc-clipboard-widget/session.jsonl" \
+           "$XDG_CACHE_HOME/labwc-clipboard-widget/add-error.log" \
+           "$XDG_CACHE_HOME/clipboard-widget/session.jsonl" \
            "$XDG_CACHE_HOME/clipboard-widget/add-error.log" \
            "$XDG_CACHE_HOME/pip-window/pip-toggle.log" \
            "$XDG_CACHE_HOME/screenshot/last-region"; do
     if [ -f "$f" ] && [ ! -s "$f" ]; then run rm -f "$f"; echo "removed empty seed: $f"; fi
   done
-  pf="$XDG_DATA_HOME/clipboard-widget/pins.json"
-  if [ -f "$pf" ] && [ "$(cat "$pf" 2>/dev/null)" = "[]" ]; then
-    run rm -f "$pf"; echo "removed empty seed: $pf"
-  elif [ -e "$pf" ]; then
-    note "kept clipboard pins (non-empty): $pf — re-run with --purge-data to delete"
-  fi
-  sf="$XDG_CACHE_HOME/clipboard-widget/session.jsonl"
-  [ -s "$sf" ] && note "kept clipboard history (non-empty): $sf — re-run with --purge-data to delete"
+  for pf in "$XDG_DATA_HOME/labwc-clipboard-widget/pins.json" \
+            "$XDG_DATA_HOME/clipboard-widget/pins.json"; do
+    if [ -f "$pf" ] && [ "$(cat "$pf" 2>/dev/null)" = "[]" ]; then
+      run rm -f "$pf"; echo "removed empty seed: $pf"
+    elif [ -e "$pf" ]; then
+      note "kept clipboard pins (non-empty): $pf — re-run with --purge-data to delete"
+    fi
+  done
+  for sf in "$XDG_CACHE_HOME/labwc-clipboard-widget/session.jsonl" \
+            "$XDG_CACHE_HOME/clipboard-widget/session.jsonl"; do
+    [ -s "$sf" ] && note "kept clipboard history (non-empty): $sf — re-run with --purge-data to delete"
+  done
 fi
 
 # --- 4. Prune directories install.sh created, only if now empty --------------
@@ -211,6 +223,8 @@ for d in \
   "$XDG_DATA_HOME/themes" \
   "$XDG_DATA_HOME/xdg-desktop-portal/portals" \
   "$XDG_DATA_HOME/xdg-desktop-portal" \
+  "$XDG_CACHE_HOME/labwc-clipboard-widget/images" "$XDG_CACHE_HOME/labwc-clipboard-widget" \
+  "$XDG_DATA_HOME/labwc-clipboard-widget/images" "$XDG_DATA_HOME/labwc-clipboard-widget" \
   "$XDG_CACHE_HOME/clipboard-widget/images" "$XDG_CACHE_HOME/clipboard-widget" \
   "$XDG_DATA_HOME/clipboard-widget/images" "$XDG_DATA_HOME/clipboard-widget" \
   "$XDG_CACHE_HOME/pip-window" "$XDG_CACHE_HOME/screenshot" \

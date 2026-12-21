@@ -197,7 +197,7 @@
       <action name="Execute" command="ghostty" />
     </keybind>
     <keybind key="W-S-v">
-      <action name="Execute" command="clipboard-widget" />
+      <action name="Execute" command="labwc-clipboard-widget" />
     </keybind>
 
     <!-- Lock / logout / power -->

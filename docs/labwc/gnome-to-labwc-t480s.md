@@ -1058,7 +1058,7 @@ file **`labwc-inventory-and-removal.md`** (same directory). Summary:
    **CopyQ** (Void `CopyQ-13.0.0_4`, tray icon for Waybar, image previews,
    itempinned plugin = pinned items survive history pruning) — not installed
    **Update:** CopyQ removed at user request; replaced by a faithful clone
-   of the GNOME Clipboard Indicator (`clipboard-widget`): bare 📋 icon in
+   of the GNOME Clipboard Indicator (`labwc-clipboard-widget`): bare 📋 icon in
    the bar when empty, ~15-char snippet (or 🖼/🎬 glyph) after a copy, click
    or `Super+Shift+V` opens the panel — pinned on top, this-session copies
    below (RAM-only store, cleared at login), private-mode toggle stops

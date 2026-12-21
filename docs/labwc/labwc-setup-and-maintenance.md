@@ -95,9 +95,9 @@ User scripts (`~/.local/bin/`, all executable):
 | `quick-menu` | battery-click QS panel (brightness/sound/mic sliders with ←/→, backlight, Wi-Fi, BT, battery, GSConnect, Tailscale, power actions); `quick-menu.fuzzel.bak` = previous fuzzel version |
 | `tailscale-menu` | Tailscale fuzzel menu (copy IPs, exit-node set/clear, account switch, up/down) |
 | `power-menu` | pure power/session menu (Ctrl+Alt+Delete, XF86PowerOff) |
-| `clipboard-add` | wl-paste --watch handler → session cache (locked, dedupe, 5MB cap, private-mode aware) |
-| `clipboard-widget` | clipboard panel GUI (pins top, session below, radio glyphs ●/○, 🔍 preview, footer controls) |
-| `clipboard-topbar` | Waybar custom backend: bare 📋 / 15-char snippet / 🖼 / 🎬 |
+| `labwc-clipboard-add` | wl-paste --watch handler → session cache (locked, dedupe, 5MB cap, private-mode aware) |
+| `labwc-clipboard-widget` | clipboard panel GUI (pins top, session below, radio glyphs ●/○, 🔍 preview, footer controls) |
+| `labwc-clipboard-topbar` | Waybar custom backend: bare 📋 / 15-char snippet / 🖼 / 🎬 |
 | `waybar-tailscale` | Waybar custom backend: TS IP + on/off class |
 | `waybar-media` | Waybar custom backend: 🦊/🎧 + title≤30 chars — artist (no “(paused)”) |
 | `display-cycle` | Super+P/XF86Display stub (wlr-randr preferred mode; extend for docks) |
@@ -113,11 +113,11 @@ State/data stores (deleting the state stores requires care, §6):
 
 | Path | Cap / lifetime |
 |---|---|
-| `~/.cache/clipboard-widget/session.jsonl` + `images/` | session history, **5 MB hard cap**, oldest pruned first |
-| `~/.local/share/clipboard-widget/pins.json` + `images/` | pinned items, **50 MB cap**, oldest evicted first + notification; newest pin never evicted |
+| `~/.cache/labwc-clipboard-widget/session.jsonl` + `images/` | session history, **5 MB hard cap**, oldest pruned first |
+| `~/.local/share/labwc-clipboard-widget/pins.json` + `images/` | pinned items, **50 MB cap**, oldest evicted first + notification; newest pin never evicted |
 | `~/.cache/screenshot/last-region` | last slurp/tool region (`"x,y wxh"`) |
-| `$XDG_RUNTIME_DIR/clipboard-widget/{private,suppress}` | private-mode flag / one-shot widget-copy marker |
-| `$XDG_RUNTIME_DIR/screenshot.lock`, `…/clipboard-widget.lock`(+`.pid`) | single-instance locks (flock; pidfile for widget toggle) |
+| `$XDG_RUNTIME_DIR/labwc-clipboard-widget/{private,suppress}` | private-mode flag / one-shot widget-copy marker |
+| `$XDG_RUNTIME_DIR/screenshot.lock`, `…/labwc-clipboard-widget.lock`(+`.pid`) | single-instance locks (flock; pidfile for widget toggle) |
 | `$XDG_RUNTIME_DIR/record-gif{.pid,.region}` | active GIF recording state |
 
 Theme sources: `~/.config/wal/templates/{labwc-themerc,fuzzel.ini,mako.conf}`
@@ -235,7 +235,7 @@ Layout (verified in captures):
 - **Right**: `tray` (SNI only — legacy XEmbed icons like Steam's may not
   appear, known limitation; the nm-applet tray icon still shows network
   state) · `custom/clipboard` (script
-  `clipboard-topbar`, click → clipboard panel) · `battery` (**far-right
+  `labwc-clipboard-topbar`, click → clipboard panel) · `battery` (**far-right
   end slot; click → `quick-menu`**; format `🔋 {capacity}%`, charging
   adds ` +`; tooltip shows time-to-empty/full + “Click: quick settings”)
 
@@ -283,9 +283,17 @@ loaded again). Restart: `pkill -x waybar; setsid -f waybar -c
 
 ## 6. Clipboard subsystem (the GNOME indicator clone)
 
+> **Namespace:** everything labwc-side is `labwc-clipboard-*` (binaries,
+> `~/.cache/labwc-clipboard-widget/`, `~/.local/share/labwc-clipboard-widget/`,
+> `$XDG_RUNTIME_DIR/labwc-clipboard-widget*`) — deliberately disjoint from the
+> GNOME Clipboard Indicator extension's `clipboard-indicator@tudmotu.com`
+> cache, so the two histories can never share/wipe each other's stores.
+> Renamed from bare `clipboard-*` (state migrated by `install.sh`); notebook
+> entries mentioning the old names are historical.
+
 Components (all in `~/.local/bin/`):
 
-- **`clipboard-add`** — recorder handler. Three `wl-paste --watch`
+- **`labwc-clipboard-add`** — recorder handler. Three `wl-paste --watch`
   feeds (text/plain, image/png, image/gif) invoke it per copy. It reads
   stdin, hashes content (md5), then under an **exclusive flock** on
   `session.lock`: consumes a one-shot *suppress marker* matching that
@@ -294,14 +302,14 @@ Components (all in `~/.local/bin/`):
   move-to-top), appends, enforces the **5 MB session cap** (oldest
   entries pruned first), writes `session.jsonl` atomically
   (tmp + `os.replace`), and sweeps orphaned session images. Errors are
-  logged to `$XDG_RUNTIME_DIR/clipboard-widget/add-error.log` (check
+  logged to `$XDG_RUNTIME_DIR/labwc-clipboard-widget/add-error.log` (check
   there first if recording silently stops).
-- **Session store**: `~/.cache/clipboard-widget/session.jsonl` +
+- **Session store**: `~/.cache/labwc-clipboard-widget/session.jsonl` +
   `images/` — persistent across reboots, ≤5 MB total. (It previously
   lived in RAM-only `$XDG_RUNTIME_DIR`; migrated 2026-12-16, and the
   autostart no longer wipes it. Earlier *unlocked* concurrent updates
   once lost a PNG entry — that's why the lock exists. Don't remove it.)
-- **Pins store**: `~/.local/share/clipboard-widget/pins.json` +
+- **Pins store**: `~/.local/share/labwc-clipboard-widget/pins.json` +
   `images/` — the only long-term curated store (sticky-notes role),
   **≤50 MB cap enforced at pin time, oldest-first, newest pin never
   evicted** (while >1 pin), with a notify-send warning on eviction.
@@ -310,14 +318,14 @@ Components (all in `~/.local/bin/`):
   evicting favorites) is designed out. Seeded with the 1 rescued text
   favorite from the old GNOME cache (`~/clipboard-pins-export-*/` holds
   the original export: pins.txt + 25 cached PNGs, kept as files).
-- **`clipboard-widget`** — the panel GUI (**raw Wayland + Cairo, no
+- **`labwc-clipboard-widget`** — the panel GUI (**raw Wayland + Cairo, no
   Gtk** — rewritten from the Gtk3 version so colours come from pywal
   via walpalette on any distro/theme; top-right, exclusive keyboard).
   Toggle semantics: launching while open closes it
   (pidfile + flock in `$XDG_RUNTIME_DIR`). Layout: rows directly (no
   header/title/close/pinned labels), red separator line after pins,
   footer with **🕵 Private toggle** (flag file `…/private` — when it
-  exists, `clipboard-add` discards everything) and **🗑 Clear session**
+  exists, `labwc-clipboard-add` discards everything) and **🗑 Clear session**
   (session store only, under the same lock; pins untouched). Each row:
   ●/○ glyph (filled = matches live clipboard hash), thumbnail/text,
   🔍 preview button (images), 📍/📌 pin toggle, ✖ delete (session rows:
@@ -329,7 +337,7 @@ Components (all in `~/.local/bin/`):
   click behavior is copy; preview opens a centered frame with the scaled
   image (animated GIFs via scaled `PixbufAnimation`), Copy/Pin/Close
   buttons; clicking the preview image itself copies it.
-- **`clipboard-topbar`** — Waybar backend: bare 📋 when nothing copied;
+- **`labwc-clipboard-topbar`** — Waybar backend: bare 📋 when nothing copied;
   after a copy the 📋 glyph is **removed**, showing only the ~15-char
   text snippet, or 🖼 / 🎬 for image/GIF clipboard types.
 
@@ -461,7 +469,12 @@ Balanced 80%` charging-limit preset cycle via the sudo helper (§10),
 Phone (GSConnect if its .desktop file exists), Tailscale…, then the
 4-button power row: **Reload labwc** (`labwc -r` — re-reads config;
 replaced Suspend, which idle-timeout/logind still provides) /
-Logout (`labwc -e`) / Reboot / Shutdown. There is
+Logout (`labwc -e`) / Reboot / Shutdown (both via
+`~/.local/bin/power-action`, which tries logind through
+`loginctl` → `systemctl` → `busctl` → passwordless sudo and
+notify-sends the error on total failure — a bare detached
+`loginctl poweroff` fails silently on systemd/polkit sessions
+without an agent; swayidle's suspend timeout uses it too). There is
 intentionally **no Lock item** in quick-menu (lock is idle/`Super+L`).
 Opening quick-menu closes the clipboard panel and vice versa
 (pidfile SIGTERM both ways — the two top-right panels never stack).
@@ -824,7 +837,7 @@ template of the same name; `install.sh` links all five.)
 re-skins labwc theme, fuzzel, mako, swaylock, Waybar (both styles —
 `@import url("colors-waybar.css")`, safe because install.sh always
 links the fallback first; never delete that file) and the python
-widgets: quick-menu, screenshot-tool, clipboard-widget and pip-window
+widgets: quick-menu, screenshot-tool, labwc-clipboard-widget and pip-window
 read the same colours file at startup via `~/.local/bin/walpalette.py`
 (priority: `$WAL_PALETTE_FILE` → `~/.config/waybar/colors-waybar.css`
 → `~/.cache/wal/colors-waybar.css` → `colors.css` → built-in FunkyPanda).

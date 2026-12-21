@@ -104,9 +104,9 @@ quick-menu            battery-click quick settings panel (raw wayland+cairo; aud
 import-gnome-clip-pins.py   one-off GNOME clipboard-cache rescue (already run)
 record-gif                  Ctrl+Print toggle: wf-recorder region -> animated GIF (ffmpeg palette pass)
 waybar-media                custom media module backend: icon + title truncated to 30 chars + artist (no paused label; center, left of clock)
-clipboard-add               wl-paste --watch handler: RAM session store (text/png/gif), private-mode aware
-clipboard-widget            GNOME Clipboard Indicator clone panel (pins + session, toggle via pidfile/flock)
-clipboard-topbar            Waybar custom module backend: bare icon / 15-char snippet / image-gif glyph
+labwc-clipboard-add               wl-paste --watch handler: RAM session store (text/png/gif), private-mode aware
+labwc-clipboard-widget            GNOME Clipboard Indicator clone panel (pins + session, toggle via pidfile/flock)
+labwc-clipboard-topbar            Waybar custom module backend: bare icon / 15-char snippet / image-gif glyph
 xi                          upstream xtools script fetched+inspected, installed user-local (packaged alt: sudo xbps-install xtools)
 ```
 (`~/.local/bin/start-audio` is **pre-existing**, not ours — keep it either way.)
@@ -170,7 +170,7 @@ sudo xbps-remove -o   # review orphans first; this also drops the qt6 stack ONLY
 
 # 2. Delete configs/scripts/themes created for labwc:
 rm -rf ~/.config/labwc ~/.config/waybar ~/.config/mako ~/.config/copyq ~/.config/fuzzel ~/.config/xdg-desktop-portal-wlr ~/.config/libinput-gestures.conf ~/.config/xdg-desktop-portal/labwc-portals.conf ~/.config/wal/templates/labwc-themerc ~/.config/wal/templates/fuzzel.ini ~/.config/wal/templates/mako.conf ~/.cache/wal/labwc-themerc ~/.cache/wal/fuzzel.ini ~/.cache/wal/mako.conf ~/.cache/pip-window ~/.local/share/themes/FunkyPanda ~/.cache/cliphist ~/.cache/fuzzel ~/.cache/screenshot
-rm -f ~/.local/bin/screenshot ~/.local/bin/screenshot-tool ~/.local/bin/record-gif ~/.local/bin/waybar-media ~/.local/bin/power-menu ~/.local/bin/display-cycle ~/.local/bin/waybar-tailscale ~/.local/bin/tailscale-menu ~/.local/bin/quick-menu ~/.local/bin/quick-menu.fuzzel.bak ~/.local/bin/idle-watch ~/.local/bin/launcher ~/.local/bin/mouse45 ~/.local/bin/hotcorner-pip ~/.local/bin/hotcorner-windows ~/.local/bin/window-list ~/.local/bin/pip-toggle ~/.local/bin/pip-window ~/.local/bin/pip-chooser ~/.local/bin/import-gnome-clip-pins.py ~/.local/bin/xi ~/.local/bin/clipboard-add ~/.local/bin/clipboard-widget ~/.local/bin/clipboard-topbar; rm -rf ~/.local/share/clipboard-widget
+rm -f ~/.local/bin/screenshot ~/.local/bin/screenshot-tool ~/.local/bin/record-gif ~/.local/bin/waybar-media ~/.local/bin/power-menu ~/.local/bin/display-cycle ~/.local/bin/waybar-tailscale ~/.local/bin/tailscale-menu ~/.local/bin/quick-menu ~/.local/bin/quick-menu.fuzzel.bak ~/.local/bin/idle-watch ~/.local/bin/launcher ~/.local/bin/mouse45 ~/.local/bin/hotcorner-pip ~/.local/bin/hotcorner-windows ~/.local/bin/window-list ~/.local/bin/pip-toggle ~/.local/bin/pip-window ~/.local/bin/pip-chooser ~/.local/bin/import-gnome-clip-pins.py ~/.local/bin/xi ~/.local/bin/labwc-clipboard-add ~/.local/bin/labwc-clipboard-widget ~/.local/bin/labwc-clipboard-topbar; rm -rf ~/.local/share/labwc-clipboard-widget
 # NOTE: live configs are symlinks into ~/.dotfiles — the rm commands above
 # remove the links; delete the repo itself too for a full purge:
 # rm -rf ~/.dotfiles
@@ -211,15 +211,15 @@ labwc/waybar/mako/CopyQ processes, GDM no longer offers a labwc session.
    copied to clipboard as image/gif).
 2. **Clipboard topbar + previews + pinning, cache only pinned** — CopyQ
    removed at user request (not a fan); replaced by a faithful clone of the
-   GNOME Clipboard Indicator (`clipboard-widget`, GTK layer-shell panel):
+   GNOME Clipboard Indicator (`labwc-clipboard-widget`, GTK layer-shell panel):
    bare 📋 in the bar when empty, ~15-char snippet after a text copy,
    📋🖼/🎬 glyph for image/GIF; click (or `Super+Shift+V`) opens the panel —
    **pinned section on top, this-session copies below**, image thumbnails,
    📍 pin toggles, 🗑 clear-session, 🕵 private-mode toggle that stops
    recording. Session history lives only in RAM
-   (`$XDG_RUNTIME_DIR/clipboard-widget/`, cleared at login; recorders are
-   three `wl-paste --watch` → `clipboard-add` lines in autostart); pins are
-   the only disk-persisted store (`~/.local/share/clipboard-widget/`,
+   (`$XDG_RUNTIME_DIR/labwc-clipboard-widget/`, cleared at login; recorders are
+   three `wl-paste --watch` → `labwc-clipboard-add` lines in autostart); pins are
+   the only disk-persisted store (`~/.local/share/labwc-clipboard-widget/`,
    seeded with the 1 rescued text favorite). The 25 exported PNGs remain
    files in the export folder (history cache, not all favorites).
    GIF caveat (tested): Nautilus prefers an image stream over a file URI
@@ -237,9 +237,9 @@ labwc/waybar/mako/CopyQ processes, GDM no longer offers a labwc session.
    the recorder serializes updates with a file lock + atomic replace and
    dedupes by content (move-to-top, GNOME-style) — unlocked concurrent
    updates previously lost a PNG entry. Stores are now separate by
-   design: session cache persists in ~/.cache/clipboard-widget/ capped
+   design: session cache persists in ~/.cache/labwc-clipboard-widget/ capped
    at 5 MB total (oldest pruned first, pins untouched); pins store in
-   ~/.local/share/clipboard-widget/ capped at 50 MB (oldest-first
+   ~/.local/share/labwc-clipboard-widget/ capped at 50 MB (oldest-first
    eviction with a notification, newest pin never evicted). Session
    rows have per-item ✖ delete (locked, atomic rewrite).
 3. **Tailscale quick menu** — done: `tailscale-menu` (copy own/peer IPs,

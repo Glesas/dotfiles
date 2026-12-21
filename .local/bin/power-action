@@ -1,0 +1,75 @@
+#!/bin/sh
+# power-action poweroff|reboot|suspend — poweroff/reboot that works on
+# both elogind (Void) and systemd (Arch) sessions.
+#
+# A bare `loginctl poweroff` fails silently in some setups: on systemd
+# it needs a logind session/polkit authorisation that a bare labwc
+# session may not have (no polkit agent, session started outside a
+# display manager), and quick-menu used to spawn it detached with
+# output discarded, so the button just looked dead. This dispatcher
+# tries each available route in turn and, if all fail, says so via
+# notification with the last error instead of failing silently:
+#
+#   1. loginctl <action>             (elogind + systemd-logind)
+#   2. systemctl <action>            (systemd; direct system bus)
+#   3. busctl … login1.Manager …     (systemd; interactive=false)
+#   4. sudo -n systemctl <action>    (only if passwordless sudo exists)
+#
+# Usage: power-action poweroff|reboot|suspend
+set -u
+
+action="${1:-}"
+case "$action" in
+  poweroff|reboot|suspend) ;;
+  *) echo "usage: $0 poweroff|reboot|suspend" >&2; exit 2 ;;
+esac
+
+err=""
+try() {
+  desc="$1"; shift
+  log "trying: $desc"
+  out=$(timeout 10 "$@" 2>&1) && { log "ok: $desc"; return 0; }
+  err="$out"
+  log "failed: $desc: $out"
+  return 1
+}
+log() { [ "${POWER_ACTION_DEBUG:-}" = 1 ] && echo "power-action: $*" >&2; }
+
+# 1. logind via loginctl (elogind on Void, systemd-logind on Arch)
+if command -v loginctl >/dev/null 2>&1; then
+  try "loginctl $action" loginctl "$action" && exit 0
+fi
+
+# 2. systemd via systemctl (connects to the system bus directly;
+#    works in some sessions where loginctl's session lookup fails)
+if command -v systemctl >/dev/null 2>&1; then
+  try "systemctl $action" systemctl "$action" && exit 0
+fi
+
+# 3. Direct D-Bus to logind (systemd only), non-interactive:
+#    allowed for the active local session under stock polkit rules.
+if command -v busctl >/dev/null 2>&1; then
+  case "$action" in
+    poweroff) method=PowerOff ;;
+    reboot)   method=Reboot ;;
+    suspend)  method=Suspend ;;
+  esac
+  try "busctl login1.$method" busctl call org.freedesktop.login1 \
+      /org/freedesktop/login1 org.freedesktop.login1.Manager \
+      "$method" b false && exit 0
+fi
+
+# 4. Last resort: passwordless sudo if the user configured it (-n
+#    fails immediately otherwise, never prompts).
+if command -v sudo >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then
+  try "sudo systemctl $action" sudo -n systemctl "$action" && exit 0
+fi
+
+# Everything failed: tell the user instead of staying silent.
+short=$(printf %s "$err" | head -c 160)
+command -v notify-send >/dev/null 2>&1 && \
+  notify-send -u critical "Power action failed" \
+    "Could not $action via logind/systemd. Last error: ${short:-no method available}" \
+    2>/dev/null || true
+echo "power-action: could not $action: ${err:-no method available}" >&2
+exit 1

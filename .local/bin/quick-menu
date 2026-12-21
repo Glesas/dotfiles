@@ -104,9 +104,9 @@ def acquire_or_toggle():
 def kill_peer_panel():
     """Close the clipboard panel if open: quick-menu and clipboard are
     both top-right panels and must never stack (UI-friendly exclusion).
-    clipboard-widget does the same to us on its startup."""
+    labwc-clipboard-widget does the same to us on its startup."""
     try:
-        pid = int(open(os.path.join(RUN, "clipboard-widget.pid")).read().strip())
+        pid = int(open(os.path.join(RUN, "labwc-clipboard-widget.pid")).read().strip())
         os.kill(pid, signal.SIGTERM)
     except Exception:
         pass
@@ -1552,8 +1552,13 @@ POWER = {
     # re-reading the labwc config is the everyday need here.
     "reload": ["labwc", "-r"],
     "logout": ["labwc", "-e"],
-    "reboot": ["loginctl", "reboot"],
-    "shutdown": ["loginctl", "poweroff"],
+    # power-action tries logind via loginctl/systemctl/busctl and
+    # notifies on failure (bare loginctl fails silently on some
+    # systemd/polkit setups — see power-action header).
+    "reboot": [shutil.which("power-action") or
+               os.path.join(HOME, ".local/bin/power-action"), "reboot"],
+    "shutdown": [shutil.which("power-action") or
+                 os.path.join(HOME, ".local/bin/power-action"), "poweroff"],
 }
 
 

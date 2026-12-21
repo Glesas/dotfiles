@@ -28,7 +28,7 @@ command -v swayidle >/dev/null 2>&1 && swayidle -w \
   timeout 150 'brightnessctl -s set 1%' resume 'brightnessctl -r' \
   timeout 295 'wlopm --off eDP-1' resume 'wlopm --on eDP-1' \
   timeout 300 'swaylock -f' \
-  timeout 900 'loginctl suspend' resume 'steam-suspend-guard cont' \
+  timeout 900 'power-action suspend' resume 'steam-suspend-guard cont' \
   before-sleep 'steam-suspend-guard stop; swaylock -f' \
   after-resume 'steam-suspend-guard cont' \
   lock 'swaylock -f' &
@@ -60,20 +60,20 @@ command -v libinput-gestures >/dev/null 2>&1 && libinput-gestures &
 ~/.local/bin/start-audio &
 
 # Clipboard: session recorder (persistent 5MB cache in ~/.cache;
-# pins persist separately via clipboard-widget) — replaces CopyQ/cliphist.
-# NOTE: clipboard-widget is NOT a daemon — it is the on-demand panel
+# pins persist separately via labwc-clipboard-widget) — replaces CopyQ/cliphist.
+# NOTE: labwc-clipboard-widget is NOT a daemon — it is the on-demand panel
 # (Waybar click / Super+V). The always-running part is the trio of
-# `wl-paste --watch clipboard-add` recorders below. Diagnose with:
-#   pgrep -af clipboard-add        # expect 3 wl-paste watchers
-#   ls ~/.cache/clipboard-widget/  # session.jsonl grows as you copy
-#   cat ~/.cache/clipboard-widget/add-error.log   # if recording fails
-clipdir="${XDG_CACHE_HOME:-$HOME/.cache}/clipboard-widget"
-pindir="${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-widget"
+# `wl-paste --watch labwc-clipboard-add` recorders below. Diagnose with:
+#   pgrep -af labwc-clipboard-add        # expect 3 wl-paste watchers
+#   ls ~/.cache/labwc-clipboard-widget/  # session.jsonl grows as you copy
+#   cat ~/.cache/labwc-clipboard-widget/add-error.log   # if recording fails
+clipdir="${XDG_CACHE_HOME:-$HOME/.cache}/labwc-clipboard-widget"
+pindir="${XDG_DATA_HOME:-$HOME/.local/share}/labwc-clipboard-widget"
 mkdir -p "$clipdir/images" "$pindir/images"
 if command -v wl-paste >/dev/null 2>&1; then
-  wl-paste --type text/plain --watch ~/.local/bin/clipboard-add text >/dev/null 2>&1 &
-  wl-paste --type image/png --watch ~/.local/bin/clipboard-add png >/dev/null 2>&1 &
-  wl-paste --type image/gif --watch ~/.local/bin/clipboard-add gif >/dev/null 2>&1 &
+  wl-paste --type text/plain --watch ~/.local/bin/labwc-clipboard-add text >/dev/null 2>&1 &
+  wl-paste --type image/png --watch ~/.local/bin/labwc-clipboard-add png >/dev/null 2>&1 &
+  wl-paste --type image/gif --watch ~/.local/bin/labwc-clipboard-add gif >/dev/null 2>&1 &
 fi
 
 # Night light 22:00-07:00 @ 2700K (GNOME gsd-color equivalent)
